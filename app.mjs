@@ -342,8 +342,8 @@ function sidebar(theme) {
     return first ? '<button class="nav-item '+(currentGroup()===id?'selected':'')+'" data-go="'+first+
       '" title="'+label+'">'+svg(id)+'<span>'+label+'</span></button>' : '';
   }),session?.superAdmin ? '<button class="nav-item" data-go="platform">'+svg('settings')+'<span>Platform admin</span></button>' : ''];
-  return '<aside class="sidebar"><button class="brand" data-go="dashboard">'+((workspace.settings.logoVisible!==false&&smallImage(workspace.settings.logo,''))||'<img src="./mark.svg" alt="">')+
-    '<span><strong>'+html(workspace.name)+'</strong><small>Property workspace</small></span></button>'+
+  return '<aside class="sidebar"><button class="brand" data-go="dashboard"><img src="'+appIcon+'" alt="">'+
+    '<span><strong>'+appName+'</strong></span></button>'+
     '<nav aria-label="Main navigation">'+buttons.join('')+'</nav><div class="sidebar-bottom">'+
     '<button class="nav-item" data-go="health">'+svg('sync')+'<span>Sync & backup</span></button>'+
     '<button class="nav-item" data-go="lock">'+svg('lock')+'<span>Lock workspace</span></button></div></aside>';
@@ -371,6 +371,8 @@ const themes = {
 };
 const defaultPreset = 'Violet Studio';
 const interfaceVersion = 'V13';
+const appName = 'Asaas';
+const appIcon = './icon-192.png';
 
 function currentTheme() {return themePreview ?? workspace?.themes?.[actor?.id] ?? {};}
 function themeApply(theme) {
@@ -412,7 +414,7 @@ function groupTabs() {
 function render({preserve=false}={}) {
   if (!workspace || !actor) return;
   if (!available(route)) route=saved?.revoked?'health':'dashboard';
-  document.title=workspace.name+' · CRM';
+  document.title=appName;
   const y=window.scrollY;
   const theme=currentTheme();
   themeApply(theme);
@@ -1893,8 +1895,8 @@ function authView(mode,message='') {
     setup:'Your PIN protects the local copy of your workspace on this device.',
     signin:(resetPasswordMode?'Request a code to reset your password. ':'')+'Use an email code'+(GOOGLE_CLIENT_ID?' or sign in with Google.':'.'),
     choose:'Select an existing company or enter a name to create one.'};
-  app.innerHTML='<main id="main" class="auth"><section class="auth-card"><div class="auth-brand"><img alt="" src="./mark.svg">'+
-    '<div><b>Property Workspace</b><small>CRM & ERP</small></div></div><h1>'+titles[mode]+'</h1><p>'+details[mode]+'</p>'+
+  app.innerHTML='<main id="main" class="auth"><section class="auth-card"><div class="auth-brand"><img alt="" src="'+appIcon+'">'+
+    '<div><b>'+appName+'</b></div></div><h1>'+titles[mode]+'</h1><p>'+details[mode]+'</p>'+
     '<form id="auth-form" data-mode="'+mode+'">'+inputs[mode]+
     '<p class="form-error" id="auth-error" role="alert" '+(message?'':'hidden')+'>'+html(message)+'</p>'+
     '<button class="primary" type="submit">'+primary[mode]+'</button>'+
@@ -1907,7 +1909,7 @@ function authView(mode,message='') {
     '</form><div id="google-button"></div>'+
     '<button type="button" class="secondary install-entry" data-go="install">Install app</button>'+
     (mode==='signin'&&!API_URL?'<p class="muted">Deployment setup is required before the first sign-in.</p>':'')+
-    '</section><aside class="auth-side"><span>Property Workspace</span><h2>Sales, inventory<br>and accounts.</h2><p>One workspace for your property business, with access from the office or the field.</p>'+
+    '</section><aside class="auth-side"><span>'+appName+'</span><h2>Sales, inventory<br>and accounts.</h2><p>One workspace for your property business, with access from the office or the field.</p>'+
     '<div class="auth-orbit" aria-hidden="true"></div></aside></main>';
   if (mode==='signin'&&GOOGLE_CLIENT_ID&&navigator.onLine) {
     const init=()=>{
@@ -2208,7 +2210,7 @@ async function requestInstall() {
     await prompt.prompt();
     return;
   }
-  showDialog('Install Dera Co CRM',
+  showDialog('Install '+appName,
     '<p>On your laptop, use the install icon in Chrome’s address bar or choose <strong>Install page as app</strong> from the menu.</p>'+
     '<p>On Android, open this page directly in Chrome and choose <strong>Add to Home screen</strong> or <strong>Install app</strong> from the ⋮ menu.</p>');
 }
