@@ -72,14 +72,14 @@ const randomBytes = size => crypto.getRandomValues(new Uint8Array(size));
 async function deviceKey(credentialId,seed) {
   const credential=await navigator.credentials.get({publicKey:{
     challenge:randomBytes(32),timeout:60000,userVerification:'required',
-    allowCredentials:[{type:'public-key',id:credentialId,transports:['internal']}],
+    allowCredentials:[{type:'public-key',id:credentialId}],
     extensions:{prf:{eval:{first:seed}}}
   }});
   const output=credential?.getClientExtensionResults().prf?.results?.first;
   const returned=credential&&new Uint8Array(credential.rawId);
   const expected=new Uint8Array(credentialId);
   if (!returned||returned.length!==expected.length||!expected.every((byte,index)=>byte===returned[index])||output?.byteLength!==32)
-    throw new Error('Device unlock is unavailable. Use your CRM PIN.');
+    throw new Error('This browser or passkey provider did not return the encryption key needed for device unlock. Your CRM PIN still works.');
   return crypto.subtle.importKey('raw',output,'AES-GCM',false,['wrapKey','unwrapKey']);
 }
 
@@ -95,11 +95,12 @@ export async function enableDeviceUnlock(pin,vault,accountLabel) {
     user:{id:randomBytes(32),name:accountLabel,displayName:accountLabel},
     challenge:randomBytes(32),timeout:60000,attestation:'none',
     pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],
-    authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'discouraged',userVerification:'required'},
-    extensions:{prf:{}}
+    authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},
+    extensions:{prf:{eval:{first:seed}}}
   }});
-  if (!credential||credential.getClientExtensionResults().prf?.enabled!==true)
-    throw new Error('This device does not support encrypted credential unlock. Keep using your PIN.');
+  if (!credential?.rawId) throw new Error('Device verification was cancelled. You can still use your CRM PIN.');
+  // Confirm the credential can derive the encryption key during unlock,
+  // even when the browser omits the PRF result or flag during creation.
   const credentialId=credential.rawId;
   const wrappingKey=await deviceKey(credentialId,seed);
   const iv=randomBytes(12);

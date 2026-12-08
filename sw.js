@@ -1,4 +1,4 @@
-const CACHE = 'crm-shell-v17';
+const CACHE = 'crm-shell-v18';
 const SHELL = ['./','./index.html','./style.css','./config.mjs','./app.mjs','./vault.mjs',
   './pdf.mjs','./documents-vendor.mjs','./spreadsheets-vendor.mjs','./scan-vendor.mjs','./core/workspace.mjs','./core/sales.mjs','./core/ledger.mjs','./core/sync.mjs',
   './manifest.webmanifest','./mark.svg','./icon-192.png','./icon-512.png'];

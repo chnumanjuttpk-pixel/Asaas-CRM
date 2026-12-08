@@ -370,7 +370,7 @@ const themes = {
   'Teal Command': ['#5aefe0','#091b22','#142d36','#eafcf9','teal-command']
 };
 const defaultPreset = 'Violet Studio';
-const interfaceVersion = 'V12';
+const interfaceVersion = 'V13';
 
 function currentTheme() {return themePreview ?? workspace?.themes?.[actor?.id] ?? {};}
 function themeApply(theme) {
@@ -1457,7 +1457,7 @@ async function action(raw) {
     return;
   }
   if (verb==='setupDeviceUnlock') return formPanel('Set up device unlock',
-    'Confirm your CRM PIN, then follow your device’s verification prompt.',
+    'Confirm your CRM PIN, then follow your device’s prompts. You may be asked to verify twice.',
     input('pin','Current CRM PIN','','password','required inputmode="numeric" autocomplete="current-password"'),
     async ({pin})=>{
       if (writing) throw new Error('Wait for the current save to finish');
