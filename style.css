@@ -791,3 +791,58 @@ body{background:radial-gradient(ellipse at 88% 5%,var(--page-glow,transparent),t
   :root[data-motion=On] .page-enter .cash-area i{transform-origin:left;animation:feature-fill .65s .36s cubic-bezier(.2,.75,.25,1) both}
   :root[dir=rtl][data-motion=On] .page-enter .cash-area i{transform-origin:right}
 }
+
+/* Asaas sign-in and local unlock, shared across all authentication steps. */
+.auth{
+  display:grid;grid-template-columns:minmax(0,1fr);place-items:center;max-width:none;
+  min-height:100dvh;padding:clamp(10px,3vh,28px) 12px;
+  background:radial-gradient(ellipse at 15% 8%,#c3dafa 0,transparent 47%),
+    radial-gradient(ellipse at 94% 88%,#ded2ff 0,transparent 55%),#eef3ff;
+}
+.auth .auth-card{
+  width:min(440px,100%);margin:0;padding:0;overflow:hidden;
+  border-radius:26px;background:#fff;color:#15203b;border:1px solid #ffffffb0;
+  box-shadow:0 20px 50px #263b7628;
+}
+.auth .auth-brand{
+  position:relative;isolation:isolate;overflow:hidden;min-height:153px;
+  margin:0;padding:20px 16px 35px;display:grid;place-items:center;gap:5px;
+  color:white;background:linear-gradient(114deg,#3926b9,#2657db 63%,#087a9e);
+}
+.auth-brand::before{
+  content:"";position:absolute;inset:-45%;z-index:-1;
+  background:radial-gradient(ellipse at 38% 48%,#bb8affaa,transparent 38%),
+    radial-gradient(ellipse at 68% 32%,#43e9ff99,transparent 35%);
+}
+.auth .auth-brand img{width:56px;height:56px;border-radius:15px;box-shadow:0 8px 24px #1f11644d}
+.auth .auth-brand b{font-size:1.32rem;letter-spacing:.01em}
+.auth-wave{position:absolute;inset:auto 0 0;height:26px;overflow:hidden;z-index:-1}
+.auth-wave::before,.auth-wave::after{
+  content:"";position:absolute;inset:10px -12% -20px 29%;border-radius:48% 61% 0 0;
+  transform:rotate(-4deg);background:#ffffffaa;
+}
+.auth-wave::after{inset:9px -8% -27px -12%;border-radius:47% 55% 0 0;transform:rotate(3deg);background:#fff}
+.auth-content{padding:15px clamp(16px,6vw,30px) 23px}
+.auth-content h1{text-align:center;font-size:clamp(1.35rem,5vw,1.85rem)}
+.auth-content > p{text-align:center;margin:5px 0 12px;font-size:.88rem;color:#536078}
+.auth .auth-card form{gap:8px}
+.auth-content :is(input,select){color:#15203b;background:#f4f6fb;border:1px solid #dce3f0;border-radius:10px;min-height:44px}
+.auth-content input{font-size:max(16px,1rem)}
+.auth-content .primary{min-height:44px;border-radius:999px;background:linear-gradient(105deg,#4d2abb,#116396);color:#fff}
+.auth-content button:focus-visible,.auth-content :is(input,select):focus-visible{outline-color:#315adb}
+.auth-content .secondary{border-radius:999px;color:#183885;background:#fff;border-color:#a9b9de;min-height:42px}
+.auth-content .install-entry{margin-top:8px;width:100%}
+.auth-content .text-button{min-height:35px;color:#24458d}
+@keyframes asaas-login-gradient {
+  from {transform:translate3d(-8%,3%,0) rotate(-7deg)}
+  to {transform:translate3d(10%,-4%,0) rotate(8deg)}
+}
+@media(prefers-reduced-motion:no-preference){
+  :root[data-motion=On] .auth-brand::before{animation:asaas-login-gradient 7s ease-in-out infinite alternate}
+}
+@media(max-width:420px){
+  .auth{padding:8px}
+  .auth .auth-card{border-radius:20px}
+  .auth .auth-brand{min-height:132px;padding-top:13px;padding-bottom:29px}
+  .auth-content{padding:12px 15px 14px}
+}

@@ -370,7 +370,7 @@ const themes = {
   'Teal Command': ['#5aefe0','#091b22','#142d36','#eafcf9','teal-command']
 };
 const defaultPreset = 'Violet Studio';
-const interfaceVersion = 'V13';
+const interfaceVersion = 'V14';
 const appName = 'Asaas';
 const appIcon = './icon-192.png';
 
@@ -1896,7 +1896,8 @@ function authView(mode,message='') {
     signin:(resetPasswordMode?'Request a code to reset your password. ':'')+'Use an email code'+(GOOGLE_CLIENT_ID?' or sign in with Google.':'.'),
     choose:'Select an existing company or enter a name to create one.'};
   app.innerHTML='<main id="main" class="auth"><section class="auth-card"><div class="auth-brand"><img alt="" src="'+appIcon+'">'+
-    '<div><b>'+appName+'</b></div></div><h1>'+titles[mode]+'</h1><p>'+details[mode]+'</p>'+
+    '<div><b>'+appName+'</b></div><div class="auth-wave" aria-hidden="true"></div></div>'+
+    '<div class="auth-content"><h1>'+titles[mode]+'</h1><p>'+details[mode]+'</p>'+
     '<form id="auth-form" data-mode="'+mode+'">'+inputs[mode]+
     '<p class="form-error" id="auth-error" role="alert" '+(message?'':'hidden')+'>'+html(message)+'</p>'+
     '<button class="primary" type="submit">'+primary[mode]+'</button>'+
@@ -1909,8 +1910,7 @@ function authView(mode,message='') {
     '</form><div id="google-button"></div>'+
     '<button type="button" class="secondary install-entry" data-go="install">Install app</button>'+
     (mode==='signin'&&!API_URL?'<p class="muted">Deployment setup is required before the first sign-in.</p>':'')+
-    '</section><aside class="auth-side"><span>'+appName+'</span><h2>Sales, inventory<br>and accounts.</h2><p>One workspace for your property business, with access from the office or the field.</p>'+
-    '<div class="auth-orbit" aria-hidden="true"></div></aside></main>';
+    '</div></section></main>';
   if (mode==='signin'&&GOOGLE_CLIENT_ID&&navigator.onLine) {
     const init=()=>{
       if (!window.google?.accounts?.id||!one('#google-button')) return;
@@ -1956,13 +1956,22 @@ async function enroll(id) {
   authView('setup');
 }
 
-async function initialize() {
+async function initialize(promptForDevice=false) {
   try {
     const vault=await getVault();
     deviceUnlockEnabled=Boolean(vault?.biometric);
     resumeRequested=false;
-    if (vault) authView('unlock');
-    else {authEmail='';emailRequested=false;authView('signin');}
+    if (vault) {
+      authView('unlock');
+      if (promptForDevice && deviceUnlockEnabled) {
+        const prompt = () => {
+          const unlockButton=one('#auth-form [data-go=deviceUnlock]');
+          if (unlockButton && document.visibilityState==='visible') void useDeviceUnlock(unlockButton,true);
+        };
+        if (document.visibilityState==='visible') prompt();
+        else document.addEventListener('visibilitychange',prompt,{once:true});
+      }
+    } else {authEmail='';emailRequested=false;authView('signin');}
   } catch (error) {authView('unlock','Saved workspace could not be read. Reopen this page in the same browser profile.');}
 }
 
@@ -1977,7 +1986,7 @@ function reopenVault(vault,output) {
   enter();
 }
 
-async function useDeviceUnlock(button) {
+async function useDeviceUnlock(button,automatic=false) {
   if (unlockInProgress) return;
   unlockInProgress=true;
   button.disabled=true;
@@ -1987,7 +1996,7 @@ async function useDeviceUnlock(button) {
     if ((await getVault())?.generation!==vault.generation) throw new Error('The saved workspace changed. Try again.');
     reopenVault(vault,output);
   } catch (error) {
-    authError(error.name==='NotAllowedError'?'Device verification was cancelled. Try again or use your CRM PIN.':errorText(error));
+    if (!automatic) authError(error.name==='NotAllowedError'?'Device verification was cancelled. Try again or use your CRM PIN.':errorText(error));
   } finally {
     unlockInProgress=false;
     button.disabled=false;
@@ -2246,7 +2255,7 @@ if ('serviceWorker' in navigator) {
     });
   }).catch(error=>console.warn('Offline shell registration failed',error));
 }
-void initialize();
+void initialize(true);
 
 function parseCsv(text) {
   const lines=[];
