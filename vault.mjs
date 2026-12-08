@@ -43,12 +43,12 @@ async function derivePinKey(pin,salt,extractable=false) {
 
 export const makeKey = (pin,salt) => derivePinKey(pin,salt);
 
-export async function seal(key,salt,data,expected) {
+export async function seal(key,salt,data,expected,biometric) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM',iv},key,
     new TextEncoder().encode(JSON.stringify(data)));
   const generation = crypto.randomUUID();
-  await putVault({salt,iv,ciphertext,generation},expected);
+  await putVault({salt,iv,ciphertext,generation,biometric},expected);
   return generation;
 }
 

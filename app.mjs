@@ -370,7 +370,7 @@ const themes = {
   'Teal Command': ['#5aefe0','#091b22','#142d36','#eafcf9','teal-command']
 };
 const defaultPreset = 'Violet Studio';
-const interfaceVersion = 'V14';
+const interfaceVersion = 'V16';
 const appName = 'Asaas';
 const appIcon = './icon-192.png';
 
@@ -1246,6 +1246,7 @@ function alertsPage() {
     select('ownerFollowupDue','Due today email to Owner',[['no','Off'],['yes','On']],prefs.ownerFollowupDue?'yes':'no')+
     textarea('body','Installment email template',prefs.body||'Hello {client_name}, your installment of {amount} is due on {due_date}.')+
     '<div class="wide"><button class="primary">Save alert settings</button></div></form></section>'+
+    (actor.role==='Owner'?'<section class="panel"><h2>Phone notifications</h2>'+button('Manage phone notifications','phoneNotifications')+'</section>':'')+
     '<section class="panel"><h2>Delivery log</h2>'+sections((workspace.mail ?? []).slice().reverse().slice(0,100),
       ['To','Subject','Status','Attempts'],row=>tr(html(row.to),html(row.subject),tag(row.status),html(row.attempts)))+'</section>';
 }
@@ -1440,6 +1441,39 @@ async function moveStage(id,stage) {
   if (!row || !stages.includes(stage)) return;
   await command({type:'upsert',section:'leads',recordId:id,baseVersion:row.version,patch:{stage}});
   render({preserve:true});
+}
+
+async function phoneNotifications() {
+  if (actor.role!=='Owner') throw new Error('Phone notifications are available to workspace owners.');
+  if (!isSecureContext || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window))
+    throw new Error('This browser cannot receive phone notifications. On iPhone, open Asaas from your Home Screen.');
+  const registration=await navigator.serviceWorker.getRegistration();
+  if(!registration?.active) throw new Error('Open Asaas online and reload once before enabling notifications.');
+  const identity={companyId:workspace.companyId,deviceId:saved.deviceId};
+  const token=session?.token;
+  const {publicKey,preferences}=await api('phonePushStatus',identity,token);
+  if (!workspace || workspace.companyId!==identity.companyId || saved?.deviceId!==identity.deviceId) return;
+  formPanel('Phone notifications','Choose which alerts to receive on this phone.',
+    select('lead','New lead',[['yes','On'],['no','Off']],preferences?.lead===false?'no':'yes')+
+    select('followup','Follow-up due today',[['yes','On'],['no','Off']],preferences?.followup===false?'no':'yes')+
+    (preferences?'<div class="wide">'+button('Send test notification','phonePushTest')+
+      button('Disable on this phone','phonePushRemove')+'</div>':''),
+    async data=>{
+      if (Notification.permission==='default' && await Notification.requestPermission()!=='granted')
+        throw new Error('Allow notifications in your browser settings and try again.');
+      if (Notification.permission!=='granted') throw new Error('Notifications are blocked in browser settings.');
+      const bytes=Uint8Array.from(atob(publicKey.replaceAll('-','+').replaceAll('_','/')+'='),ch=>ch.charCodeAt(0));
+      let subscription=await registration.pushManager.getSubscription();
+      if (subscription?.options.applicationServerKey) {
+        const oldKey=new Uint8Array(subscription.options.applicationServerKey);
+        if(oldKey.length!==bytes.length||bytes.some((byte,i)=>byte!==oldKey[i])){
+          await subscription.unsubscribe();
+          subscription=null;
+        }
+      }
+      subscription??=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+      await api('phonePushSave',{...identity,subscription:subscription.toJSON(),lead:data.lead==='yes',followup:data.followup==='yes'},token);
+    },{label:'Save phone notifications',afterSave:()=>toast('Phone notifications saved')});
 }
 
 async function action(raw) {
@@ -1760,9 +1794,10 @@ async function action(raw) {
       try {
         const nextSalt=crypto.getRandomValues(new Uint8Array(16));
         const nextKey=await makeKey(data.pin,nextSalt);
-        generation=await seal(nextKey,nextSalt,saved,generation);
+        generation=await seal(nextKey,nextSalt,saved,generation,null);
         key=nextKey;
         salt=nextSalt;
+        deviceUnlockEnabled=false;
       } finally {writing=false;}
       toast('Device PIN changed');
     });
@@ -1774,7 +1809,19 @@ async function action(raw) {
   }
   if (verb==='search') return searchDialog();
   if (verb==='calendar') return calendarDialog();
-  if (verb==='notifications') return showDialog('Notifications',alertsTable(upcoming(true)));
+  if (verb==='notifications') return showDialog('Notifications',
+    (actor.role==='Owner'?button('Phone notifications','phoneNotifications',true):'')+alertsTable(upcoming(true)));
+  if (verb==='phoneNotifications') return phoneNotifications();
+  if (verb==='phonePushTest'||verb==='phonePushRemove') {
+    await api(verb,{companyId:workspace.companyId,deviceId:saved.deviceId});
+    if (verb==='phonePushRemove') {
+      const registration=await navigator.serviceWorker.getRegistration();
+      const subscription=await registration?.pushManager.getSubscription();
+      if(subscription) await subscription.unsubscribe();
+      closeDialog(true);
+    }
+    return toast(verb==='phonePushTest'?'Test notification sent':'Phone notifications disabled');
+  }
   if (verb==='dialogClose') return closeDialog();
   if (verb==='back') {
     if (historyReady && history.state?.section!=='dashboard' && history.length>1) history.back();
@@ -1859,7 +1906,7 @@ async function action(raw) {
     versionCounter++;
     writing=true;
     try {
-      await api('logout');
+      await api('logout',{companyId:workspace.companyId,deviceId:saved.deviceId});
       await clearVault(generation);
     } finally { writing=false; }
     return scheduleLock();
@@ -1895,17 +1942,19 @@ function authView(mode,message='') {
     setup:'Your PIN protects the local copy of your workspace on this device.',
     signin:(resetPasswordMode?'Request a code to reset your password. ':'')+'Use an email code'+(GOOGLE_CLIENT_ID?' or sign in with Google.':'.'),
     choose:'Select an existing company or enter a name to create one.'};
-  app.innerHTML='<main id="main" class="auth"><section class="auth-card"><div class="auth-brand"><img alt="" src="'+appIcon+'">'+
-    '<div><b>'+appName+'</b></div><div class="auth-wave" aria-hidden="true"></div></div>'+
+  const biometric=mode==='unlock'&&deviceUnlockEnabled&&canUseDeviceUnlock();
+  app.innerHTML='<main id="main" class="auth"><section class="auth-card"><div class="auth-brand"><div class="auth-lights" aria-hidden="true"></div>'+
+    '<img alt="" src="'+appIcon+'"><div><b>'+appName+'</b></div><div class="auth-wave" aria-hidden="true"></div></div>'+
     '<div class="auth-content"><h1>'+titles[mode]+'</h1><p>'+details[mode]+'</p>'+
-    '<form id="auth-form" data-mode="'+mode+'">'+inputs[mode]+
+    '<form id="auth-form" data-mode="'+mode+'">'+
+    (biometric?'<button class="secondary biometric-entry" type="button" data-go="deviceUnlock">'+svg('lock')+
+      ' Use fingerprint / device unlock</button><div class="auth-divider"><span>or use your CRM PIN</span></div>':'')+inputs[mode]+
     '<p class="form-error" id="auth-error" role="alert" '+(message?'':'hidden')+'>'+html(message)+'</p>'+
     '<button class="primary" type="submit">'+primary[mode]+'</button>'+
     (mode==='signin'&&!emailRequested?'<button class="text-button" type="button" id="password-mode">'+
       (passwordMode?'Use an email code':'Sign in with a password')+'</button>':'')+
     (mode==='signin'&&emailRequested?'<button class="text-button" type="button" id="change-email">Use a different email</button>':'')+
     (mode==='signin'&&resumeRequested?'<button class="text-button" type="button" id="cancel-reconnect">Return to workspace</button>':'')+
-    (mode==='unlock'&&deviceUnlockEnabled&&canUseDeviceUnlock()?'<button class="secondary" type="button" data-go="deviceUnlock">Use fingerprint / device unlock</button>':'')+
     (mode==='signin'&&!emailRequested?'<button class="text-button" type="button" id="forgot-password">Forgot password?</button>':'')+
     '</form><div id="google-button"></div>'+
     '<button type="button" class="secondary install-entry" data-go="install">Install app</button>'+
@@ -1990,6 +2039,10 @@ async function useDeviceUnlock(button,automatic=false) {
   if (unlockInProgress) return;
   unlockInProgress=true;
   button.disabled=true;
+  const card=button.closest('.auth-card');
+  card?.classList.add('auth-verifying');
+  const label=button.textContent;
+  button.textContent='Waiting for device verification…';
   try {
     const vault=await getVault();
     const output=await unlockWithDevice(vault);
@@ -2000,6 +2053,8 @@ async function useDeviceUnlock(button,automatic=false) {
   } finally {
     unlockInProgress=false;
     button.disabled=false;
+    button.textContent=label;
+    card?.classList.remove('auth-verifying');
   }
 }
 

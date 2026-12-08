@@ -1,4 +1,4 @@
-const CACHE = 'crm-shell-v21-asaas';
+const CACHE = 'crm-shell-v23-asaas';
 const SHELL = ['./','./index.html','./style.css','./config.mjs','./app.mjs','./vault.mjs',
   './pdf.mjs','./documents-vendor.mjs','./spreadsheets-vendor.mjs','./scan-vendor.mjs','./core/workspace.mjs','./core/sales.mjs','./core/ledger.mjs','./core/sync.mjs',
   './manifest.webmanifest','./mark.svg','./icon-192.png','./icon-512.png'];
@@ -37,5 +37,33 @@ self.addEventListener('fetch',event=>{
   event.respondWith((async ()=>{
     const cache=await caches.open(CACHE);
     return (await cache.match(asset))??fetch(request);
+  })());
+});
+
+const phoneRoutes = {lead:'leads',followup:'followups',test:'dashboard'};
+
+self.addEventListener('push',event=>{
+  let message;
+  try {message=event.data?.json();}
+  catch {return;}
+  if (!message||!Object.hasOwn(phoneRoutes,message.kind)) return;
+  const icon=new URL('./icon-192.png',self.registration.scope).href;
+  event.waitUntil(self.registration.showNotification('Asaas · '+message.title,{
+    body:message.body,icon,tag:'asaas-'+message.kind,data:{kind:message.kind}
+  }));
+});
+
+self.addEventListener('notificationclick',event=>{
+  event.notification.close();
+  const kind=event.notification.data?.kind;
+  const target=new URL(self.registration.scope);
+  target.hash=Object.hasOwn(phoneRoutes,kind)?phoneRoutes[kind]:'dashboard';
+  event.waitUntil((async ()=>{
+    const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+    const existing=windows.find(client=>new URL(client.url).origin===target.origin&&new URL(client.url).pathname===target.pathname);
+    if (existing) {
+      const navigated=await existing.navigate(target.href);
+      if (navigated) await navigated.focus();
+    } else await self.clients.openWindow(target.href);
   })());
 });

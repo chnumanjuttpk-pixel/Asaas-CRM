@@ -846,3 +846,61 @@ body{background:radial-gradient(ellipse at 88% 5%,var(--page-glow,transparent),t
   .auth .auth-brand{min-height:132px;padding-top:13px;padding-bottom:29px}
   .auth-content{padding:12px 15px 14px}
 }
+
+/* Asaas authentication. Layered light stays above the form. */
+.auth{
+  background:radial-gradient(ellipse at 18% 15%,#d9caff 0%,transparent 49%),
+    radial-gradient(ellipse at 86% 77%,#c0f6f3 0%,transparent 53%),#eef2ff;
+}
+.auth .auth-card{
+  width:min(470px,100%);border-radius:30px;box-shadow:0 28px 82px #24175432,0 3px 12px #17224e17;
+}
+.auth .auth-brand{
+  min-height:196px;padding:22px 16px 52px;gap:10px;
+  background:linear-gradient(115deg,#1b1054 3%,#3829a8 49%,#036a85 100%);
+}
+.auth .auth-brand::before{
+  background:radial-gradient(ellipse at 37% 46%,#b069ffa8,transparent 40%),
+    radial-gradient(ellipse at 67% 37%,#17d4dba0,transparent 38%);
+}
+.auth-lights{
+  position:absolute;inset:-23% -18%;z-index:-1;pointer-events:none;opacity:.72;
+  background:repeating-radial-gradient(ellipse at 55% 112%,#ffffff32 0 1px,transparent 2px 24px);
+  transform:rotate(-13deg);
+}
+.auth .auth-brand img{width:64px;height:64px;border-radius:17px;border:1px solid #ffffff55;box-shadow:0 11px 32px #07082870}
+.auth .auth-brand b{font-size:1.58rem;font-weight:750}
+.auth-wave{height:36px}
+.auth-wave::before{inset:7px -14% -19px 27%;background:#c8d4ff9c}
+.auth-wave::after{inset:12px -8% -16px -12%}
+.auth-content{padding:15px clamp(16px,6vw,34px) 27px}
+.auth-content h1{letter-spacing:-.045em;font-size:clamp(1.62rem,6vw,2.05rem)}
+.auth-content .biometric-entry{
+  display:flex;align-items:center;justify-content:center;gap:7px;color:#233080;
+  background:#edf1ff;border-color:#c7cff9;font-weight:700;min-height:46px;
+}
+.auth-divider{display:flex;align-items:center;gap:8px;color:#5b657d;font-size:.77rem}
+.auth-divider::before,.auth-divider::after{content:"";flex:1;height:1px;background:#e1e5f1}
+@keyframes asaas-light-drift{
+  from{transform:translate3d(-3%,2%,0) rotate(-13deg)}
+  to{transform:translate3d(4%,-4%,0) rotate(-8deg)}
+}
+@media(prefers-reduced-motion:no-preference){
+  :root[data-motion=On] .auth-lights{animation:asaas-light-drift 9s ease-in-out infinite alternate}
+}
+@media(max-width:420px){
+  .auth .auth-card{border-radius:23px}
+  .auth .auth-brand{min-height:158px;padding-top:13px;padding-bottom:36px}
+  .auth .auth-brand img{width:53px;height:53px}
+  .auth-content{padding:12px 15px 17px}
+}
+
+.auth-verifying .auth-brand img{outline:2px solid #b0fff0;outline-offset:5px}
+.auth-content .biometric-entry:disabled{opacity:1;color:#233080;cursor:wait}
+@keyframes asaas-device-pulse{
+  0%,100%{outline-offset:3px;box-shadow:0 8px 22px #0c17505e}
+  50%{outline-offset:9px;box-shadow:0 0 28px #77ffe1a6}
+}
+@media(prefers-reduced-motion:no-preference){
+  :root[data-motion=On] .auth-verifying .auth-brand img{animation:asaas-device-pulse 1.25s ease-in-out infinite}
+}
