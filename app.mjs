@@ -1,7 +1,7 @@
 import {API_URL,GOOGLE_CLIENT_ID} from './config.mjs';
 import {applyCommand,bookingBalance,modules,permitted,planAllows,scheduleBalances,stages} from './core/workspace.mjs';
 import {trialBalance} from './core/ledger.mjs';
-import {getVault,makeKey,seal,unlock,clearVault} from './vault.mjs';
+import {getVault,makeKey,seal,unlock,clearVault,canUseDeviceUnlock,enableDeviceUnlock,removeDeviceUnlock,unlockWithDevice} from './vault.mjs';
 
 const one = (selector,root=document) => root.querySelector(selector);
 const app = one('#app');
@@ -59,6 +59,8 @@ let camera;
 let superRows = null;
 let workspaceChoices = [];
 let resumeRequested = false;
+let deviceUnlockEnabled = false;
+let unlockInProgress = false;
 
 const amount = cents => new Intl.NumberFormat('en-PK',{style:'currency',currency:workspace?.currency ?? 'PKR',
   maximumFractionDigits:2,minimumFractionDigits:0}).format(Number(cents ?? 0)/100);
@@ -311,6 +313,29 @@ function currentGroup() {
   return Object.entries(groups).find(([id,[,pages]]) => id === route || pages.includes(route))?.[0] ?? 'settings';
 }
 
+const profilePhotos = new Map();
+function profilePhotoKey() {
+  return 'crm-profile-photo:'+JSON.stringify([workspace.companyId,actor.id]);
+}
+function profilePhoto() {
+  const storageKey=profilePhotoKey();
+  if (profilePhotos.has(storageKey)) return profilePhotos.get(storageKey);
+  try {return localStorage.getItem(storageKey)||'';} catch {return '';}
+}
+function saveProfilePhoto(photo) {
+  const storageKey=profilePhotoKey();
+  try {
+    if (photo) localStorage.setItem(storageKey,photo);
+    else localStorage.removeItem(storageKey);
+  } catch (error) {
+    if (error.name!=='SecurityError') throw error;
+  }
+  profilePhotos.set(storageKey,photo);
+}
+function profileAvatar() {
+  return smallImage(profilePhoto(),'')||html((actor.email||actor.role).slice(0,1).toUpperCase());
+}
+
 function sidebar(theme) {
   const buttons = [...Object.entries(groups).map(([id,[label,pages]]) => {
     const first = id === 'dashboard' ? 'dashboard' : pages.find(available);
@@ -324,28 +349,35 @@ function sidebar(theme) {
     '<button class="nav-item" data-go="lock">'+svg('lock')+'<span>Lock workspace</span></button></div></aside>';
 }
 
+function mobileDock() {
+  const links = [['dashboard','Home','dashboard'],['leads','Leads','crm'],
+    ['inventory','Inventory','inventory'],['followups','Follow-ups','calendar']];
+  return '<nav class="mobile-dock" aria-label="Mobile navigation">'+links
+    .filter(([id])=>id==='dashboard'||available(id))
+    .map(([id,label,glyph])=>'<button data-go="'+id+'"'+(route===id?' aria-current="page"':'')+
+      '>'+svg(glyph)+'<span>'+label+'</span></button>').join('')+
+    '<button data-go="allSections">'+svg('menu')+'<span>More</span></button></nav>';
+}
+
 const themes = {
-  'Light Classic':['#5147c9','#f5f6fa','#ffffff','#20243a'],
-  'Dark Pro':['#b2a8ff','#171924','#222536','#f4f3f8'],
-  'AMOLED Black':['#c0b2ff','#09090b','#151519','#f3f0fc'],
-  Glass:['#6050c5','#ebe9fc','#ffffffc9','#23233b'],
-  Bubble:['#6945b9','#f4effd','#ffffff','#29213d'],
-  'Midnight Orchid':['#c6aaff','#181529','#242039','#f5efff'],
-  'Soft UI':['#555b9c','#edf0f5','#f4f6fb','#28304a'],
-  'Corporate Blue':['#2056a5','#eff4fb','#ffffff','#192c46'],
-  Emerald:['#007858','#eef8f4','#ffffff','#18382f'],
-  'Royal Gold':['#ad7600','#211d16','#30281c','#fff1d2'],
-  'Midnight Teal':['#5eead4','#102028','#182e37','#e9faf8'],
-  'Pearl & Gold':['#725019','#f7f2e8','#fffcf5','#352a1c'],
-  'Black & White':['#343434','#f3f3f3','#fff','#171717'],
-  Sunset:['#a93d64','#fff1ef','#fffcfa','#3f2631']
+  'Violet Studio': ['#5b35b5','#f5f1fb','#ffffff','#211738','violet-studio'],
+  'Dark Glass': ['#63e4db','#0b1628','#19283c','#eef8ff','dark-glass'],
+  'Light Glass': ['#174dc8','#e7f5fb','#f5fcff','#122b4e','light-glass'],
+  'Premium Dark Glass': ['#ffd498','#0e1023','#20243d','#fbf4ff','premium-glass'],
+  'Onyx Gold': ['#f2cc77','#141311','#25221c','#fcf3dc','onyx-gold'],
+  'Emerald Signature': ['#17634b','#eef6ef','#fcfff9','#132e26','emerald-signature'],
+  'Slate Blue': ['#2957af','#edf3fc','#ffffff','#152748','slate-blue'],
+  'Teal Command': ['#5aefe0','#091b22','#142d36','#eafcf9','teal-command']
 };
+const defaultPreset = 'Violet Studio';
+const interfaceVersion = 'V12';
 
 function currentTheme() {return themePreview ?? workspace?.themes?.[actor?.id] ?? {};}
 function themeApply(theme) {
   const root = document.documentElement;
-  const name = theme.preset === 'Auto' ? matchMedia('(prefers-color-scheme: dark)').matches ? 'Dark Pro' : 'Light Classic' : theme.preset;
-  const [brand,background,surface,ink] = themes[name] ?? themes['Light Classic'];
+  const name = Object.hasOwn(themes,theme.preset) ? theme.preset : defaultPreset;
+  const [brand,background,surface,ink,preset] = themes[name];
+  const previous = root.dataset.preset;
   const safe = value => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
   root.style.setProperty('--brand',safe(theme.primary) ? theme.primary : brand);
   root.style.setProperty('--bg',safe(theme.background) ? theme.background : background);
@@ -356,12 +388,18 @@ function themeApply(theme) {
   root.style.setProperty('--density',({Compact:'9px',Comfortable:'14px',Spacious:'19px'})[theme.density] ?? '14px');
   const size = Math.max(13,Math.min(20,Number(theme.size)||15));
   root.style.fontSize = size+'px';
-  root.style.setProperty('--font',({System:'system-ui',Serif:'Georgia',Mono:'monospace','Urdu Nastaliq':'Noto Nastaliq Urdu, serif'})[theme.font] ?? 'system-ui');
-  root.dataset.preset = name ?? '';
+  root.style.setProperty('--font',({System:'Segoe UI, system-ui, sans-serif',Humanist:'Aptos, Calibri, system-ui, sans-serif',Serif:'Georgia, serif','Urdu Nastaliq':'Noto Nastaliq Urdu, serif'})[theme.font] ?? 'Segoe UI, system-ui, sans-serif');
+  root.dataset.preset = preset;
   root.dataset.motion = theme.motion ?? 'On';
-  root.dataset.animation = ['Fade','Slide','Scale'].includes(theme.animation) ? theme.animation : 'Fade';
-  root.dataset.cards = theme.cards ?? 'Shadow';
+  root.dataset.animation = ['Fade','Slide','Scale'].includes(theme.animation) ? theme.animation : 'Slide';
+  root.dataset.cards = name === defaultPreset ? 'Shadow' : 'Glass';
   root.dir = theme.direction === 'RTL' ? 'rtl' : 'ltr';
+  if (previous && previous!==preset && root.dataset.motion==='On' &&
+      matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+    requestAnimationFrame(()=>one('#main')?.animate([
+      {opacity:.82,transform:'translateY(4px)'},{opacity:1,transform:'none'}
+    ],{duration:240,easing:'ease-out'}));
+  }
 }
 
 function groupTabs() {
@@ -386,8 +424,8 @@ function render({preserve=false}={}) {
     '<button class="search-launch" data-go="search">'+svg('search')+'<span>Search workspace</span><kbd>Ctrl K</kbd></button></div>'+
     '<div class="top-actions"><button class="icon-btn install-launch" title="Install app" aria-label="Install app" data-go="install">'+svg('plus')+'</button><button class="sync-pill" data-go="sync">Synced</button>'+
     '<button class="icon-btn" title="Notifications" data-go="notifications">'+svg('bell')+'</button>'+
-    '<button class="avatar" title="Lock workspace" data-go="lock">'+html((actor.email || actor.role).slice(0,1).toUpperCase())+'</button></div></header>'+
-    '<main id="main" tabindex="-1"><div id="notice"></div>'+
+    '<button class="avatar" title="My profile" aria-label="My profile" data-go="myProfile">'+profileAvatar()+'</button></div></header>'+
+    mobileDock()+'<main id="main" tabindex="-1"><div id="notice"></div>'+
     (route === 'dashboard' ? '' : '<div class="crumb"><button data-go="back">'+svg('back')+' Back</button><span>Dashboard <span class="muted">/</span> '+html(title(route))+'</span></div>')+
     groupTabs()+page()+'</main></div></div>';
   if (!preserve) one('#main')?.classList.add('page-enter');
@@ -471,7 +509,7 @@ function followupCards(rows) {
       svg('calendar')+'</span><span class="followup-badge">'+timing+'</span></div><h3>'+
       actionLink(name,'details:followups:'+row.id)+'</h3><p>'+html(contact?.name||'')+'</p>'+
       '<div class="followup-foot"><time datetime="'+html(due||'')+'">'+html(formatted)+'</time>'+
-      contactActions(contact?.phone)+'</div></article>';
+      contactActions(contact?.phone)+(timing!=='Done'&&permitted(actor,'followups','edit')?button('Done','followupDone:'+row.id):'')+'</div></article>';
   }).join('')+'</div>';
 }
 
@@ -489,18 +527,61 @@ function followupDashboard() {
     '</div>'+followupCards(matching.slice(0,8))+'</section>';
 }
 
+function dashboardCollections(receipts,total) {
+  const months=new Map();
+  for (const receipt of receipts) {
+    const month=receipt.date.slice(0,7);
+    months.set(month,(months.get(month)??0)+receipt.amount);
+  }
+  const points=[...months].sort(([a],[b])=>a.localeCompare(b)).slice(-8);
+  const peak=Math.max(1,...points.map(([,value])=>value));
+  const shape=points.length>1?points.map(([,value],index)=>
+    (index*100/(points.length-1)).toFixed(2)+'% '+(100-value/peak*92).toFixed(2)+'%'
+  ).join(','):'';
+  return '<section class="panel overview-cash"><div class="panel-head"><div><h2>Collections</h2>'+
+    '<p>Payments received in the selected date range</p></div>'+button('Receipts','dashboardList:payments')+'</div>'+
+    '<strong class="cash-total">'+html(amount(total))+'</strong>'+
+    (shape?'<div class="cash-area" aria-hidden="true"><i style="--area:polygon('+shape+',100% 100%,0 100%)"></i></div>':'')+
+    (points.length?'<div class="cash-trend" role="group" aria-label="Collections by month">'+points.map(([month,value])=>
+      '<div><span>'+html(amount(value))+'</span><i aria-hidden="true" style="--height:'+Math.max(3,value/peak*100)+'%"></i><small>'+html(month)+'</small></div>'
+    ).join('')+'</div>':'<p class="muted">No receipts in this date range.</p>')+'</section>';
+}
+
+function dashboardCommissions() {
+  const rows=workspace.commissions;
+  const eligible=rows.filter(row=>row.eligible&&['Pending','Approved'].includes(row.status))
+    .reduce((sum,row)=>sum+row.amount-row.paid,0);
+  const paid=rows.reduce((sum,row)=>sum+row.paid,0);
+  return '<section class="panel overview-commission"><div class="panel-head"><h2>Commissions</h2>'+
+    button('View all','commissions')+'</div><div class="pair"><span>Eligible balance</span><b>'+html(amount(eligible))+
+    '</b></div><div class="pair"><span>Total paid</span><b>'+html(amount(paid))+'</b></div></section>';
+}
+
 function dashboard() {
   const stats=totals();
+  const preset=currentTheme().preset;
+  const layout=({'Onyx Gold':'onyx','Emerald Signature':'emerald','Slate Blue':'slate','Teal Command':'teal'})[preset]||'classic';
+  const teal=layout==='teal';
+  const feature=layout!=='classic';
+  const dueFollowups=available('followups') ? active('followups')
+    .filter(row=>['Today','Overdue'].includes(followupTiming(row))).length : 0;
   const statsCards=[
-    ['Booking sales',amount(stats.sales),'sales','booking','violet'],
+    ['Leads in range',stats.leads.length,'crm','leads','violet'],
+    ['Follow-ups due',dueFollowups,'calendar','followups','peach'],
     ['Collections',amount(stats.collections),'finance','payments','mint'],
-    ['Current outstanding',amount(stats.pending),'calendar','booking','peach'],
     ['Bookings',stats.bookings.length,'sales','booking','blue'],
+    ['Current outstanding',amount(stats.pending),'calendar','booking','peach'],
+    ['Booking sales',amount(stats.sales),'sales','booking','violet'],
     ['Receipts',stats.receipts.length,'finance','payments','mint'],
-    ['Leads in range',stats.leads.length,'crm','leads','blue'],
     ['Current available stock',stats.available,'inventory','inventory','violet']
   ];
-  const quick=[['Booking','newBooking','booking'],['Receipt','newReceipt','payments'],['Item','new:inventory','inventory']];
+  const quick=[['Add lead','new:leads','leads','crm'],['New booking','newBooking','booking','sales'],
+    ['Record payment','newReceipt','payments','finance'],['Add property','new:inventory','inventory','inventory']];
+  const highlights=new Set(['Leads in range','Follow-ups due','Collections','Bookings']);
+  const metricCard=([name,value,glyph,go,tint])=>'<button data-go="'+
+    (go==='followups'?go:'dashboardList:'+go+(name==='Current outstanding'?':current':''))+'" class="metric"><span class="metric-icon '+tint+'">'+
+    svg(glyph)+'</span><span class="metric-label">'+html(name)+'</span><strong>'+html(value)+'</strong>'+svg('arrow')+'</button>';
+  const visibleStats=statsCards.filter(([,,,section])=>available(section));
   const grouped=new Map();
   for (const booking of stats.bookings) {
     const month=booking.date.slice(0,7);
@@ -513,7 +594,7 @@ function dashboard() {
   const conversion=leadCount ? Math.round(won/leadCount*100) : 0;
   const dealerTotals=active('dealers').map(row=>[row.values.name,stats.bookings.filter(booking=>booking.dealer===row.id)
     .reduce((sum,booking)=>sum+booking.net,0)]).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  const financial=financeTotals(true,dashboardFrom,dashboardTo);
+  const financial=available('finance') ? financeTotals(true,dashboardFrom,dashboardTo) : null;
   const sources=new Map();
   for(const lead of stats.leads){
     const source=lead.values.source||'Unspecified';
@@ -522,43 +603,59 @@ function dashboard() {
     if(lead.values.stage==='Won') count[1]++;
     sources.set(source,count);
   }
-  return '<div class="dashboard-intro"><div><div class="date-label">'+svg('calendar')+
-    html(new Date().toLocaleDateString('en-PK',{weekday:'long',day:'numeric',month:'long',year:'numeric'}))+
-    '</div><h1>Workspace overview</h1><p>Track sales, collections, inventory and the follow-ups due next.</p></div>'+
-    (available('payments')?'<div class="hero-total"><span>Total collections</span><strong>'+html(amount(stats.collections))+'</strong></div>':'')+
-    '<div class="intro-actions">'+quick.filter(([,,section])=>available(section)&&permitted(actor,section,'add')).map(([label,go],i)=>
-      button('+ '+label,go,i===0)).join('')+'</div></div>'+
-    '<section class="panel"><form id="dashboard-filter" class="dashboard-filter">'+
-    input('from','From date',dashboardFrom,'date')+input('to','To date',dashboardTo,'date')+
+  const todayCount=layout==='emerald'&&available('followups')?active('followups')
+    .filter(row=>followupTiming(row)==='Today').length:null;
+  return '<div class="overview layout-'+layout+'"><section class="dashboard-intro"><div class="overview-heading"><div class="date-label">'+svg('calendar')+
+    html(new Date().toLocaleDateString('en-PK',{weekday:'long',day:'numeric',month:'short'}))+
+    '</div><h1>Workspace overview</h1><p>'+html(workspace.name)+'</p>'+
+    (feature&&currentTheme().motion!=='Off'?'<button class="replay-motion" data-go="replayMotion">'+svg('sync')+' Replay animations</button>':'')+'</div>'+
+    (todayCount!==null?'<div class="overview-balance"><span>Today’s follow-ups</span><strong>'+todayCount+'</strong>'+
+      button('Open today’s list','followupFilter:Today')+'</div>':
+      available('payments')?'<div class="overview-balance"><span>Collections</span><strong>'+html(amount(stats.collections))+'</strong></div>':'')+
+    '</section><div class="overview-tools"><div class="intro-actions">'+quick.filter(([, ,section])=>available(section)&&permitted(actor,section,'add')).map(([label,go,,glyph])=>
+      '<button class="quick-tile" data-go="'+go+'">'+svg(glyph)+'<span>'+label+'</span></button>').join('')+'</div>'+
+    '<details class="overview-dates"'+(dashboardFrom||dashboardTo?' open':'')+'><summary>'+svg('calendar')+' Date range'+
+    '<small>'+html(dashboardFrom||dashboardTo ? [dashboardFrom,dashboardTo].filter(Boolean).join(' – ') : 'All dates')+'</small></summary>'+
+    '<form id="dashboard-filter" class="dashboard-filter">'+input('from','From date',dashboardFrom,'date')+input('to','To date',dashboardTo,'date')+
     '<div class="head-actions"><button type="submit" class="primary">Apply dates</button>'+
-    button('All dates','clearDashboardDates')+'</div></form>'+
-    '<p class="muted">Dates filter bookings, receipts, leads and finance. Stock, outstanding balances and reminders show the current position.</p></section>'+
-    '<nav class="profile-tabs dashboard-links" aria-label="Dashboard sections">'+
-      [['Sales','booking'],['Receipts','payments'],['Leads','leads'],['Properties','inventory']].filter(([,id])=>available(id))
-      .map(([label,id])=>button(label,'dashboardList:'+id)).join('')+
-      (available('followups')?button('Follow-ups','followups'):'')+(available('finance')?button('Finance','finance'):'')+'</nav>'+
-    '<div class="metrics">'+statsCards.filter(([,,,section])=>available(section)).map(([name,value,glyph,go,tint])=>
-      '<button data-go="dashboardList:'+go+(name==='Current outstanding'?':current':'')+'" class="metric"><span class="metric-icon '+tint+'">'+svg(glyph)+'</span><span class="metric-label">'+
-      html(name)+'</span><strong>'+html(value)+'</strong>'+svg('arrow')+'</button>').join('')+'</div>'+
-    followupDashboard()+
-    '<div class="dashboard-grid"><section class="panel"><div class="panel-head"><div><h2>Monthly sales</h2><p>'+
+    button('All dates','clearDashboardDates')+'</div></form></details></div>'+
+    '<div class="dashboard-priority"><div class="metrics">'+visibleStats.filter(([label])=>highlights.has(label)).map(metricCard).join('')+'</div>'+
+    (feature?'<div class="overview-focus">'+(layout!=='slate'&&available('payments')?dashboardCollections(stats.receipts,stats.collections):'')+
+      followupDashboard()+'</div>':followupDashboard())+'</div>'+
+    '<div class="dashboard-grid overview-trends"><section class="panel overview-sales"><div class="panel-head"><div><h2>Monthly sales</h2><p>'+
     html((dashboardFrom||'All dates')+' — '+(dashboardTo||'Latest'))+'</p></div>'+tag('Bookings')+'</div>'+
     '<div class="bar-chart" role="img" aria-label="Sales by month">'+monthly.map(([day,n])=>
       '<div class="bar-column"><div class="bar" style="height:'+Math.max(2,Math.round(n/high*100))+
       '%" title="'+html(amount(n))+'"></div><small>'+day+'</small></div>').join('')+'</div></section>'+
-    '<section class="panel"><div class="panel-head"><div><h2>Lead conversion</h2><p>Won leads as a share of all leads</p></div></div>'+
+    '<section class="panel overview-conversion"><div class="panel-head"><div><h2>Lead conversion</h2><p>Won leads as a share of all leads</p></div></div>'+
     '<div class="donut-area"><div class="donut" style="--progress:'+conversion+'%"><div><strong>'+conversion+
     '%</strong><span>Conversion</span></div></div><div><p><b>'+won+'</b> Won</p><p><b>'+stats.open+
     '</b> Active</p><p><b>'+leadCount+'</b> Total</p></div></div></section></div>'+
-    '<div class="dashboard-grid"><section class="panel"><div class="panel-head"><div><h2>Upcoming & overdue</h2><p>Installments</p></div></div>'+
+    '<div class="dashboard-grid overview-operations"><section class="panel"><div class="panel-head"><div><h2>Upcoming & overdue</h2><p>Installments</p></div></div>'+
     alertsTable(upcoming().slice(0,6))+'</section><section class="panel"><div class="panel-head"><div><h2>Top dealers</h2><p>Booked sales value</p></div></div>'+
     (dealerTotals.length ? dealerTotals.map(([name,n])=>'<div class="pair"><span>'+html(name)+'</span><b>'+html(amount(n))+'</b></div>').join('') :
       '<p class="muted">Assigned dealer sales appear here.</p>')+
-    (available('finance') ? '<div class="pair"><span>Income / expense</span><b>'+html(amount(financial.income))+' / '+html(amount(financial.expense))+'</b></div>' : '')+
+    (financial ? '<div class="pair"><span>Income / expense</span><b>'+html(amount(financial.income))+' / '+html(amount(financial.expense))+'</b></div>' : '')+
     '</section></div>'+
-    (available('leads')?'<section class="panel"><h2>Lead sources</h2>'+
+    '<div class="dashboard-grid overview-insights">'+
+    (available('leads')?'<section class="panel overview-pipeline"><h2>Lead pipeline</h2>'+
+      stages.map(stage=>{
+        const count=stats.leads.filter(row=>row.values.stage===stage).length;
+        return '<div class="pair funnel-stage"><span>'+html(stage)+'</span><b>'+count+'</b>'+
+          '<div class="funnel-track" aria-hidden="true"><i style="--fill:'+Math.round(count/Math.max(1,leadCount)*100)+'%"></i></div></div>';
+      }).join('')+'</section>':'')+
+      (available('inventory')?'<section class="panel overview-inventory"><div class="panel-head"><h2>Inventory status</h2>'+button('View inventory','inventory')+'</div>'+
+        statuses.map(status=>{
+          const inventory=active('inventory');
+          const count=inventory.filter(row=>row.values.status===status).length;
+          return '<div class="pair funnel-stage"><span>'+html(status)+'</span><b>'+count+'</b>'+
+            '<div class="funnel-track" aria-hidden="true"><i style="--fill:'+Math.round(count/Math.max(1,inventory.length)*100)+'%"></i></div></div>';
+        }).join('')+'</section>':'')+
+      (teal&&available('commissions')?dashboardCommissions():'')+'</div>'+
+    (available('leads')?'<section class="panel overview-sources"><h2>Lead sources</h2>'+
       sections([...sources],['Source','Leads','Won','Conversion'],([name,[count,wins]])=>
-        tr(html(name),html(count),html(wins),html(Math.round(wins/count*100)+'%')))+'</section>':'');
+        tr(html(name),html(count),html(wins),html(Math.round(wins/count*100)+'%')))+'</section>':'')+
+    '<div class="metrics overview-secondary">'+visibleStats.filter(([label])=>!highlights.has(label)).map(metricCard).join('')+'</div></div>';
 }
 
 function filteredRows(section) {
@@ -678,7 +775,11 @@ function paymentsPage() {
 }
 
 function commissionsPage() {
-  return heading('Commissions','Review eligibility, approvals and dealer payouts.',exportsBar('commissions'))+
+  return heading('Commissions','Dealer bookings create commission records automatically. Review eligibility, approvals and payouts.',
+    exportsBar('commissions')+(available('company')?button('Commission settings','companyCommission'):'') )+
+    '<div class="summary-grid">'+[['Pending','Pending'],['Approved','Approved'],['Paid','Paid']].map(([label,status])=>
+      '<section class="panel"><span class="muted">'+label+'</span><h2>'+html(amount(workspace.commissions
+        .filter(row=>row.status===status).reduce((total,row)=>total+(status==='Paid'?row.paid:row.amount-row.paid),0)))+'</h2></section>').join('')+'</div>'+
     sections(workspace.commissions,['Dealer','Earned','Paid','Balance','Status',''],row=>tr(html(info('dealers',row.payeeId)),
       html(amount(row.amount)),html(amount(row.paid)),html(amount(row.status==='Cancelled'?0:row.amount-row.paid)),
       tag(row.status==='Pending'&&row.eligible?'Eligible':row.status),
@@ -800,13 +901,13 @@ function closeDialog(force=false) {
   return true;
 }
 
-async function readFile(file,image) {
+async function readFile(file,image,maxSize=1150) {
   if (!file?.size) return '';
   if (image) {
     if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 16000000) throw new Error('Choose a JPG, PNG or WebP image under 16 MB');
     const bitmap = await createImageBitmap(file);
     const canvas=document.createElement('canvas');
-    const ratio=Math.min(1,1150/Math.max(bitmap.width,bitmap.height));
+    const ratio=Math.min(1,maxSize/Math.max(bitmap.width,bitmap.height));
     canvas.width=Math.max(1,Math.round(bitmap.width*ratio));
     canvas.height=Math.max(1,Math.round(bitmap.height*ratio));
     canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
@@ -1063,17 +1164,16 @@ function ledgerDetail(id) {
 
 function designPage() {
   const theme=currentTheme();
-  return heading('Design Center','Preview settings on this device and sync your preferred layout.')+
+  return heading('Design Center','Preview settings on this device and sync your preferred layout.',tag('UI '+interfaceVersion))+
     '<section class="panel"><form id="design-form" class="form-grid">'+
-    select('preset','Theme',[...Object.keys(themes),'Auto'],theme.preset ?? 'Light Classic')+
+    select('preset','Theme',Object.keys(themes),Object.hasOwn(themes,theme.preset)?theme.preset:defaultPreset)+
     select('nav','Navigation',['Default','Bottom Tab Bar','Floating Dock','Left Sidebar','Icon Rail','Top Tabs',
       'Hamburger Drawer','Command Palette'],theme.nav ?? 'Default')+
     select('density','Density',['Compact','Comfortable','Spacious'],theme.density ?? 'Comfortable')+
     select('radius','Corners',['Sharp','Rounded','Pill'],theme.radius ?? 'Rounded')+
-    select('cards','Card style',['Flat','Shadow','Outline','Glass','Bubble'],theme.cards ?? 'Shadow')+
-    select('animation','Page animation',['Fade','Slide','Scale'],theme.animation ?? 'Fade')+
+    select('animation','Page animation',['Fade','Slide','Scale'],theme.animation ?? 'Slide')+
     select('motion','Animation',['On','Reduced','Off'],theme.motion ?? 'On')+
-    select('font','Font',['System','Serif','Mono','Urdu Nastaliq'],theme.font ?? 'System')+
+    select('font','Font',['System','Humanist','Serif','Urdu Nastaliq'],theme.font ?? 'System')+
     input('size','Font size',theme.size ?? 15,'number','min="13" max="20"')+
     input('lockMinutes','Lock after idle minutes',theme.lockMinutes??15,'number','min="1" max="120"')+
     select('direction','Reading direction',['LTR','RTL'],theme.direction ?? 'LTR')+
@@ -1087,6 +1187,9 @@ function designPage() {
 
 function companyPage() {
   const rule=workspace.settings.commissionRule;
+  const dealer=rule?.dealer;
+  const mode=dealer && !['percentage','fixed'].includes(dealer.type)?'existing':dealer?.type??'percentage';
+  const trigger=rule?.trigger?.type??'booking';
   return heading('Company settings','Set your business currency, approval threshold and default commission rules.')+
     '<section class="panel"><form id="company-form" class="form-grid">'+input('name','Company name',workspace.name,'text','required')+
     (workspace.settings.logo?'<div class="logo-settings">'+smallImage(workspace.settings.logo,'Current company logo')+'</div>':'')+
@@ -1097,8 +1200,16 @@ function companyPage() {
     input('discountThreshold','Discount approval threshold (%)',workspace.settings.discountThreshold??10,'number','min="0" max="100" required')+
     input('lateFee','Flat late fee per installment',String((workspace.settings.lateFee?.amount??0)/100),'text','inputmode="decimal"')+
     input('lateDays','Days overdue for late fee',workspace.settings.lateFee?.days??1,'number','min="1" max="365"')+
-    textarea('rule','Commission rule JSON',rule?JSON.stringify(rule,null,2):
-      JSON.stringify({trigger:{type:'booking'},dealer:{type:'percentage',rate:200},levels:[]},null,2))+
+    '<fieldset class="wide commission-controls" id="commission-controls"><legend>Automatic dealer commission</legend>'+
+    '<p class="muted">Assign a dealer to the booking or property. A dealer’s own rate takes priority over this default.</p>'+
+    '<div class="commission-fields">'+
+    select('commissionMode','Default commission',[['percentage','Percentage of sale'],['fixed','Fixed amount'],
+      ...(mode==='existing'?[['existing','Keep existing tiered rule']]:[])],mode)+
+    input('commissionRate','Commission rate (%)',dealer?.type==='percentage'?dealer.rate/100:2,'number','min="0" max="100" step="0.01"')+
+    input('commissionAmount','Fixed commission',dealer?.type==='fixed'?dealer.amount/100:0,'number','min="0" step="0.01"')+
+    select('commissionTrigger','Eligible for approval',[['booking','On booking'],['full','On full payment'],['threshold','After payment percentage']],trigger)+
+    input('commissionThreshold','Payment received (%)',rule?.trigger?.rate!=null?rule.trigger.rate/100:50,'number','min="0.01" max="99.99" step="0.01"')+
+    '</div></fieldset>'+
     '<div class="wide"><button class="primary">Save company settings</button></div></form></section>';
 }
 
@@ -1331,6 +1442,64 @@ async function moveStage(id,stage) {
 
 async function action(raw) {
   const [verb,first,second,third]=raw.split(':');
+  if (verb==='companyCommission') {
+    navigation('company');
+    one('#commission-controls')?.scrollIntoView({block:'nearest'});
+    one('[name=commissionMode]')?.focus({preventScroll:true});
+    return;
+  }
+  if (verb==='replayMotion') {
+    const main=one('#main');
+    if (!main) return;
+    main.classList.remove('page-enter');
+    void main.offsetWidth;
+    main.classList.add('page-enter');
+    return;
+  }
+  if (verb==='setupDeviceUnlock') return formPanel('Set up device unlock',
+    'Confirm your CRM PIN, then follow your device’s verification prompt.',
+    input('pin','Current CRM PIN','','password','required inputmode="numeric" autocomplete="current-password"'),
+    async ({pin})=>{
+      if (writing) throw new Error('Wait for the current save to finish');
+      writing=true;
+      try {
+        const vault=await getVault();
+        if(vault?.generation!==generation) throw new Error('Lock and reopen this workspace before changing device unlock');
+        generation=await enableDeviceUnlock(pin,vault,actor.email||'CRM workspace');
+        deviceUnlockEnabled=true;
+      } finally {writing=false;}
+    },{label:'Enable device unlock'});
+  if (verb==='removeDeviceUnlock') {
+    if (writing) throw new Error('Wait for the current save to finish');
+    writing=true;
+    try {
+      const vault=await getVault();
+      if(vault?.generation!==generation) throw new Error('Lock and reopen this workspace before changing device unlock');
+      generation=await removeDeviceUnlock(vault);
+      deviceUnlockEnabled=false;
+    } finally {writing=false;}
+    closeDialog(true);
+    return toast('Device unlock removed');
+  }
+  if (verb==='myProfile') return showDialog('My profile','<div class="profile-photo-menu"><span class="avatar">'+
+    profileAvatar()+'</span><span>'+html(actor.email||actor.role)+'</span></div><div class="dialog-actions">'+
+    button(profilePhoto()?'Change photo':'Add photo','editProfilePhoto',true)+
+    (profilePhoto()?button('Remove photo','removeProfilePhoto'):'')+
+    (deviceUnlockEnabled?button('Remove device unlock','removeDeviceUnlock'):
+      canUseDeviceUnlock()?button('Set up fingerprint / device unlock','setupDeviceUnlock'):'')+
+    button('Lock workspace','lock')+'</div>');
+  if (verb==='editProfilePhoto') return formPanel('Profile photo','Choose a photo for this device.',
+    input('photo','Profile photo','','file','accept="image/jpeg,image/png,image/webp" required'),
+    async ({photo})=>{
+      if (!photo?.size) throw new Error('Choose a profile photo');
+      saveProfilePhoto(await readFile(photo,true,128));
+    });
+  if (verb==='removeProfilePhoto') {
+    saveProfilePhoto('');
+    closeDialog(true);
+    render({preserve:true});
+    return;
+  }
   if (verb==='new') return recordForm(first);
   if (verb==='edit') return recordForm(first,active(first).find(row=>row.id===second));
   if (verb==='details') return recordDetail(first,second);
@@ -1668,8 +1837,9 @@ async function action(raw) {
   if (verb==='allSections') {
     const sections=Object.entries(groups).map(([group,[label,pages]])=>{
       const items=(group==='dashboard'?['dashboard']:pages).filter(available);
-      return items.length?'<section class="menu-section"><h3>'+html(label)+'</h3>'+
-        items.map(id=>button(id==='dashboard'?'Overview':title(id),id)).join('')+'</section>':'';
+      return items.length?'<details class="menu-section"'+
+        (matchMedia('(max-width:760px)').matches?' name="navigation-group"':' open')+'><summary>'+svg(group)+'<span>'+html(label)+'</span></summary>'+
+        '<div class="menu-links">'+items.map(id=>button(id==='dashboard'?'Overview':title(id),id)).join('')+'</div></details>':'';
     }).join('');
     const opened=showDialog('All sections','<div class="all-sections">'+sections+
       (available('platform')?button('Platform admin','platform'):'')+button('Lock workspace','lock')+'</div>');
@@ -1732,6 +1902,7 @@ function authView(mode,message='') {
       (passwordMode?'Use an email code':'Sign in with a password')+'</button>':'')+
     (mode==='signin'&&emailRequested?'<button class="text-button" type="button" id="change-email">Use a different email</button>':'')+
     (mode==='signin'&&resumeRequested?'<button class="text-button" type="button" id="cancel-reconnect">Return to workspace</button>':'')+
+    (mode==='unlock'&&deviceUnlockEnabled&&canUseDeviceUnlock()?'<button class="secondary" type="button" data-go="deviceUnlock">Use fingerprint / device unlock</button>':'')+
     (mode==='signin'&&!emailRequested?'<button class="text-button" type="button" id="forgot-password">Forgot password?</button>':'')+
     '</form><div id="google-button"></div>'+
     '<button type="button" class="secondary install-entry" data-go="install">Install app</button>'+
@@ -1786,9 +1957,39 @@ async function enroll(id) {
 async function initialize() {
   try {
     const vault=await getVault();
+    deviceUnlockEnabled=Boolean(vault?.biometric);
+    resumeRequested=false;
     if (vault) authView('unlock');
     else {authEmail='';emailRequested=false;authView('signin');}
-  } catch (error) {authView('signin',errorText(error));}
+  } catch (error) {authView('unlock','Saved workspace could not be read. Reopen this page in the same browser profile.');}
+}
+
+function reopenVault(vault,output) {
+  salt=vault.salt;
+  generation=vault.generation;
+  key=output.key;
+  saved=output.data;
+  deviceUnlockEnabled=Boolean(vault.biometric);
+  pinTries=0;
+  nextPin=0;
+  enter();
+}
+
+async function useDeviceUnlock(button) {
+  if (unlockInProgress) return;
+  unlockInProgress=true;
+  button.disabled=true;
+  try {
+    const vault=await getVault();
+    const output=await unlockWithDevice(vault);
+    if ((await getVault())?.generation!==vault.generation) throw new Error('The saved workspace changed. Try again.');
+    reopenVault(vault,output);
+  } catch (error) {
+    authError(error.name==='NotAllowedError'?'Device verification was cancelled. Try again or use your CRM PIN.':errorText(error));
+  } finally {
+    unlockInProgress=false;
+    button.disabled=false;
+  }
 }
 
 function enter() {
@@ -1840,7 +2041,13 @@ document.addEventListener('submit',async event=>{
       return toast('Design saved');
     }
     if (form.id==='company-form') {
-      const rule=JSON.parse(data.rule);
+      const existing=workspace.settings.commissionRule;
+      const rule={
+        trigger:{type:data.commissionTrigger,...(data.commissionTrigger==='threshold'?{rate:cents(data.commissionThreshold)}:{})},
+        dealer:data.commissionMode==='existing'?existing.dealer:data.commissionMode==='fixed'?
+          {type:'fixed',amount:cents(data.commissionAmount)}:{type:'percentage',rate:cents(data.commissionRate)},
+        levels:existing?.levels??[]
+      };
       await command({type:'settings',name:data.name,currency:data.currency,discountThreshold:Number(data.discountThreshold),commissionRule:rule,lateFee:{amount:cents(data.lateFee),days:Number(data.lateDays)},logoVisible:data.logoVisible!=='no',...(data.logo?.size?{logo:await readFile(data.logo,true)}:data.removeLogo==='yes'?{logo:''}:{})});
       render();return toast('Company settings saved');
     }
@@ -1877,18 +2084,19 @@ document.addEventListener('submit',async event=>{
       try {await navigator.storage.persist?.();} catch {}
       enter();
     } else if (form.dataset.mode==='unlock') {
+      if (unlockInProgress) return;
       if (Date.now()<nextPin) throw new Error('Wait before trying that PIN again');
-      const vault=await getVault();
+      unlockInProgress=true;
       try {
+        const vault=await getVault();
+        if (!vault) throw new Error('No saved workspace on this browser');
         const output=await unlock(data.pin,vault);
-        salt=vault.salt;generation=vault.generation;key=output.key;saved=output.data;
-        pinTries=0;nextPin=0;
+        reopenVault(vault,output);
       } catch (error) {
         pinTries++;
         if (pinTries>=3) nextPin=Date.now()+Math.min(30000,1000*2**(pinTries-3));
         throw error;
-      }
-      enter();
+      } finally {unlockInProgress=false;}
     }
   } catch (error) {
     if (form.id==='auth-form') authError(errorText(error)); else toast(errorText(error));
@@ -1918,6 +2126,7 @@ document.addEventListener('click',event=>{
     void requestInstall().catch(error=>toast(errorText(error)));
     return;
   }
+  if (target.dataset.go==='deviceUnlock') {void useDeviceUnlock(target);return;}
   if (target.dataset.go==='dialogClose') return closeDialog();
   if (!workspace || !key) return;
   void action(target.dataset.go).catch(error=>toast(errorText(error)));
@@ -2024,8 +2233,9 @@ setInterval(()=>{
 if ('serviceWorker' in navigator) {
   const hadController=Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadController) location.reload();});
-  navigator.serviceWorker.register('./sw.js').then(registration=>{
+  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(registration=>{
     if (registration.waiting) {updateWorker=registration.waiting;statusView();}
+    void registration.update().catch(()=>{});
     registration.addEventListener('updatefound',()=>{
       const worker=registration.installing;
       worker?.addEventListener('statechange',()=>{
