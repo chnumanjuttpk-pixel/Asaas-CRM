@@ -19,6 +19,7 @@ const icon = {
   work:'M9 6h11 M9 12h11 M9 18h11 M3 6l1 1 2-2 M3 12l1 1 2-2 M3 18l1 1 2-2',
   settings:'M10 3h4l1 3 3 1 3 3v4l-3 1-1 3-3 3h-4l-1-3-3-1-3-3v-4l3-1 1-3z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
   search:'M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0 M15 15l5 5',
+  fingerprint:'M3 12a9 9 0 0 1 18 0m-15 1v-1a6 6 0 0 1 12 0c0 3-1 6-2 8m-7-3c.7-2 .8-3 .8-5a2.2 2.2 0 0 1 4.4 0c0 4-1 7-2.2 9m-7-5 1 2m13-3 .4 3',
   lock:'M6 11h12v10H6z M8 11V7a4 4 0 0 1 8 0v4', back:'M19 12H5m7-7-7 7 7 7',
   arrow:'M4 12h15 M13 6l6 6-6 6', sync:'M20 7a8 8 0 0 0-13-2L4 8m0-5v5h5 M4 17a8 8 0 0 0 13 2l3-3m0 5v-5h-5',
   bell:'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 21h4',
@@ -370,7 +371,7 @@ const themes = {
   'Teal Command': ['#5aefe0','#091b22','#142d36','#eafcf9','teal-command']
 };
 const defaultPreset = 'Violet Studio';
-const interfaceVersion = 'V16';
+const interfaceVersion = 'V18';
 const appName = 'Asaas';
 const appIcon = './icon-192.png';
 
@@ -806,12 +807,19 @@ function financeTotals(filtered=true,from=reportFrom,to=reportTo) {
 function financePage() {
   const f=financeTotals();
   const unpaid=workspace.bookings.filter(row=>!row.cancelledAt&&bookingBalance(row)>0);
-  return heading('Financial reports','Trial balance, profit and loss, balance sheet, cash activity, and receivable aging.',
+  const cash=f.vouchers.flatMap(row=>row.payload.lines.filter(line=>options.cash.includes(line.accountId))
+    .map(line=>({...line,date:row.payload.date})));
+  const cashIn=cash.reduce((sum,row)=>sum+row.debit,0);
+  const cashOut=cash.reduce((sum,row)=>sum+row.credit,0);
+  const shortcuts=[['Receipts','payments'],['Expenses','expenses'],['Staff payments','payroll'],['Vouchers','vouchers']];
+  return heading('Finance','Cash movement, profit and loss, trial balance and receivables.',
     exportsBar('finance')+button('Save report view','saveReport')+(permitted(actor,'vouchers','add')?button('+ Post voucher','voucher',true):''))+
     '<section class="panel"><form id="report-filter" class="form-grid">'+
     input('from','From date',reportFrom,'date')+input('to','Through date',reportTo,'date')+
     '<div class="wide"><button class="primary" type="submit">Apply dates</button></div></form></section>'+
-    '<div class="summary-grid">'+[['Income',f.income],['Expenses',f.expense],['Net profit',f.income-f.expense],
+    '<nav class="intro-actions finance-shortcuts" aria-label="Finance shortcuts">'+
+    shortcuts.filter(([,id])=>available(id)).map(([label,id])=>button(label,id)).join('')+'</nav>'+
+    '<div class="summary-grid">'+[['Cash in',cashIn],['Cash out',cashOut],['Net cash movement',cashIn-cashOut],['Income',f.income],['Expenses',f.expense],['Net profit',f.income-f.expense],
       ['Assets',f.assets],['Liabilities',f.liabilities],['Equity incl. earnings',f.equity+f.earnings]].map(([name,n])=>
       '<div class="panel"><span class="muted">'+name+'</span><h2>'+html(amount(n))+'</h2></div>').join('')+
     '</div><section class="panel"><h2>Trial balance</h2>'+
@@ -822,7 +830,7 @@ function financePage() {
       ['Client','Due','Age','Balance'],row=>tr(html(info('clients',row.client)),html(row.due),
         html(Math.max(0,Math.floor((Date.parse(today())-Date.parse(row.due))/86400000))+' days'),html(amount(row.balance))))+
     '</section><section class="panel"><h2>Cash and bank activity</h2>'+
-    sections(f.vouchers.flatMap(row=>row.payload.lines.filter(line=>options.cash.includes(line.accountId)).map(line=>({...line,date:row.payload.date}))),
+    sections(cash,
       ['Date','Account','In','Out'],row=>tr(html(row.date),html(row.accountId),html(amount(row.debit)),html(amount(row.credit))))+'</section>'+
     ((workspace.purchases??[]).some(row=>row.status==='Received'&&row.amount>row.paid)?
     '<section class="panel"><h2>Supplier payable aging</h2>'+
@@ -1059,7 +1067,9 @@ function recordDetail(section,id) {
   showDialog(v.name,(v.cover?'<div class="detail-cover">'+smallImage(v.cover,v.name)+'</div>':'')+
     list(Object.entries(modules[section].fields).filter(([key])=>!['cover','attachment','stage'].includes(key))
       .map(([key,label])=>[label,key==='lead'&&available('leads')?info('leads',v[key]):v[key]]))+stage+extra+
-    '<div class="dialog-actions">'+contactActions(phone)+schedule+convert+remove+edit+'</div>');
+    '<div class="dialog-actions">'+contactActions(phone)+schedule+convert+
+    (section==='staff'&&['Owner','Admin'].includes(actor.role)&&v.email?button('Set up staff login','staffLogin:'+id):'')+
+    (section==='staff'&&available('payroll')?button('Advances & payments','staffPayments:'+id):'')+remove+edit+'</div>');
 }
 
 function clientLabel(id) {
@@ -1317,7 +1327,7 @@ function exportRows(section) {
     .map(row=>[row.date,info('suppliers',row.supplier),info('inventory',row.item),row.quantity,amount(row.amount),amount(row.paid),row.status])];
   if (section==='stock') return [['Date','Item','Change','Balance','Memo'],...(workspace.stock??[])
     .map(row=>[row.date,info('inventory',row.item),row.quantity,row.balance,row.memo])];
-  if (section==='payroll') return [['Date','Staff','Type','Amount','Account'],...(workspace.payroll??[])
+  if (section==='payroll') return [['Date','Staff','Type','Amount','Account'],...payrollRows()
     .map(row=>[row.date,info('staff',row.employee),row.kind,amount(row.amount),row.cash])];
   if (section==='audit') return [['Time','User','Action','Section'],...workspace.audit.map(row=>[displayDate(row.at),row.actorId,row.action,row.section])];
   throw new Error('Export unavailable');
@@ -1408,6 +1418,27 @@ async function membersDialog() {
       ':'+(row.disabled?'yes':'no'))))+ '<div class="dialog-actions">'+button('Invite user','member',true)+'</div>');
 }
 
+async function staffLogin(id) {
+  if(!['Owner','Admin'].includes(actor.role)) throw new Error('User management permission denied');
+  const record=active('staff').find(row=>row.id===id);
+  const email=record?.values.email?.trim().toLowerCase();
+  if(!email) throw new Error('Save a staff email first.');
+  const companyId=workspace.companyId;
+  const users=await api('members',{companyId});
+  if(workspace?.companyId!==companyId) return;
+  const existing=users.find(user=>user.email===email);
+  if(existing) return showDialog('Staff login', '<p>'+html(email)+'</p><p>'+
+    html(existing.disabled?'Access disabled. Manage it in Workspace users.':'Workspace access is active as '+existing.role+'.')+
+    '</p>'+button('Workspace users','membersList'));
+  formPanel('Set up staff login','The staff member opens the same Asaas link and signs in with an email code sent to their address.',
+    '<p class="wide">'+html(email)+'</p>'+select('role','Staff role',['Sales Agent','Manager','Accountant','Viewer'],'Sales Agent'),
+    async ({role})=>{
+      const current=await api('members',{companyId});
+      if(current.some(user=>user.email===email)) throw new Error('Access already exists. Open Workspace users to manage it.');
+      await api('changeMember',{email,role,companyId,createOnly:true});
+    },{label:'Enable staff login',afterSave:()=>toast('Staff login enabled')});
+}
+
 function memberForm(email='',role='Sales Agent',disabled='no') {
   formPanel(email?'Edit workspace access':'Invite a workspace user',
     'The member can sign in with the email address you enter here.',
@@ -1451,7 +1482,20 @@ async function phoneNotifications() {
   if(!registration?.active) throw new Error('Open Asaas online and reload once before enabling notifications.');
   const identity={companyId:workspace.companyId,deviceId:saved.deviceId};
   const token=session?.token;
-  const {publicKey,preferences}=await api('phonePushStatus',identity,token);
+  let status;
+  try {
+    status=await api('phonePushStatus',identity,token);
+  } catch (error) {
+    const message=errorText(error);
+    if (!/Unknown request|awaiting server setup/i.test(message)) throw error;
+    const oldBackend=/Unknown request/i.test(message);
+    showDialog('Phone notifications','<p class="muted">'+(oldBackend?
+      'The live Apps Script deployment is running older code. Deploy the Asaas notification backend before enabling phone alerts.':
+      'The notification backend is installed. Configure the push sender and Script Properties to turn on remote alerts.')+
+      '</p><div class="dialog-actions">'+button('Test display on this phone','phoneDisplayTest')+'</div>');
+    return;
+  }
+  const {publicKey,preferences}=status;
   if (!workspace || workspace.companyId!==identity.companyId || saved?.deviceId!==identity.deviceId) return;
   formPanel('Phone notifications','Choose which alerts to receive on this phone.',
     select('lead','New lead',[['yes','On'],['no','Off']],preferences?.lead===false?'no':'yes')+
@@ -1643,8 +1687,8 @@ async function action(raw) {
     'This action posts a finance voucher.',input('date','Posting date',today(),'date','required')+
     (verb==='payPurchase'?input('amount','Payment amount','','text','required')+select('cash','Payment account',options.cash):''),
     async data=>{await command({...data,type:verb,purchase:first,amount:cents(data.amount)});toast('Purchase order updated');});
-  if (verb==='payroll') return formPanel('Staff payment','Post a salary payment, staff advance or recovery.',
-    select('employee','Staff member',choices('staff'),'','Choose staff member')+select('kind','Type',['Salary','Advance','Recovery'])+
+  if (verb==='payroll') return formPanel('Staff payment','Post a salary, commission, advance or recovery.',
+    select('employee','Staff member',choices('staff'),payrollEmployee,'Choose staff member')+select('kind','Type',['Salary','Advance','Recovery','Commission'])+
     input('amount','Amount','','text','required inputmode="decimal"')+select('cash','Cash or bank account',options.cash)+
     input('date','Posting date',today(),'date','required'),async data=>{
       await command({...data,type:'payroll',amount:cents(data.amount)});toast('Staff payment posted');
@@ -1710,6 +1754,12 @@ async function action(raw) {
     input('name','Account name','','text','required')+select('kind','Account type',['Asset','Liability','Income','Expense','Equity']),
     async data=>{await command({...data,type:'account'});toast('Account added');});
   if (verb==='ledger') return ledgerDetail(first);
+  if (verb==='staffLogin') return staffLogin(first);
+  if (verb==='staffPayments') {
+    if(!available('payroll')) throw new Error('Staff reports are unavailable.');
+    payrollEmployee=first;
+    return navigation('payroll');
+  }
   if (verb==='member') return memberForm(first?decodeURIComponent(first):'',second,third);
   if (verb==='membersList') return membersDialog();
   if (verb==='billingPayment') return formPanel('Submit manual payment','Enter the payment reference and attach proof.',
@@ -1812,6 +1862,18 @@ async function action(raw) {
   if (verb==='notifications') return showDialog('Notifications',
     (actor.role==='Owner'?button('Phone notifications','phoneNotifications',true):'')+alertsTable(upcoming(true)));
   if (verb==='phoneNotifications') return phoneNotifications();
+  if (verb==='phoneDisplayTest') {
+    if (!('Notification' in window)) throw new Error('This browser cannot display notifications.');
+    const permission=Notification.permission==='default'?await Notification.requestPermission():Notification.permission;
+    if(permission!=='granted') throw new Error('Allow Asaas notifications in your phone settings.');
+    const registration=await navigator.serviceWorker.getRegistration();
+    if (!registration?.active) throw new Error('Reopen Asaas online before testing notifications.');
+    await registration.showNotification('Asaas · Phone display test',{
+      body:'Your phone can display Asaas notifications. Remote alerts need the push sender.',
+      icon:'./icon-192.png',tag:'asaas-display-test',data:{kind:'test'}
+    });
+    return toast('Phone display test shown');
+  }
   if (verb==='phonePushTest'||verb==='phonePushRemove') {
     await api(verb,{companyId:workspace.companyId,deviceId:saved.deviceId});
     if (verb==='phonePushRemove') {
@@ -1943,12 +2005,19 @@ function authView(mode,message='') {
     signin:(resetPasswordMode?'Request a code to reset your password. ':'')+'Use an email code'+(GOOGLE_CLIENT_ID?' or sign in with Google.':'.'),
     choose:'Select an existing company or enter a name to create one.'};
   const biometric=mode==='unlock'&&deviceUnlockEnabled&&canUseDeviceUnlock();
+  const unlockDetails=mode==='unlock'&&!biometric?
+    'Use your CRM PIN. To enable fingerprint on this phone, open your profile after unlocking.':
+    details[mode];
   app.innerHTML='<main id="main" class="auth"><section class="auth-card"><div class="auth-brand"><div class="auth-lights" aria-hidden="true"></div>'+
     '<img alt="" src="'+appIcon+'"><div><b>'+appName+'</b></div><div class="auth-wave" aria-hidden="true"></div></div>'+
-    '<div class="auth-content"><h1>'+titles[mode]+'</h1><p>'+details[mode]+'</p>'+
+    '<div class="auth-content"><h1>'+titles[mode]+'</h1><p>'+unlockDetails+'</p>'+
     '<form id="auth-form" data-mode="'+mode+'">'+
-    (biometric?'<button class="secondary biometric-entry" type="button" data-go="deviceUnlock">'+svg('lock')+
+    (biometric?'<button class="secondary biometric-entry" type="button" data-go="deviceUnlock">'+svg('fingerprint')+
       ' Use fingerprint / device unlock</button><div class="auth-divider"><span>or use your CRM PIN</span></div>':'')+inputs[mode]+
+    (mode==='unlock'?'<div class="pin-keypad" aria-label="PIN keypad">'+
+      ['1','2','3','4','5','6','7','8','9','0','Delete'].map(digit=>
+        '<button type="button" data-go="pinKey:'+digit+'"'+(digit==='Delete'?' aria-label="Delete last digit"':'')+'>'+digit+'</button>'
+      ).join('')+'</div>':'')+
     '<p class="form-error" id="auth-error" role="alert" '+(message?'':'hidden')+'>'+html(message)+'</p>'+
     '<button class="primary" type="submit">'+primary[mode]+'</button>'+
     (mode==='signin'&&!emailRequested?'<button class="text-button" type="button" id="password-mode">'+
@@ -1957,7 +2026,6 @@ function authView(mode,message='') {
     (mode==='signin'&&resumeRequested?'<button class="text-button" type="button" id="cancel-reconnect">Return to workspace</button>':'')+
     (mode==='signin'&&!emailRequested?'<button class="text-button" type="button" id="forgot-password">Forgot password?</button>':'')+
     '</form><div id="google-button"></div>'+
-    '<button type="button" class="secondary install-entry" data-go="install">Install app</button>'+
     (mode==='signin'&&!API_URL?'<p class="muted">Deployment setup is required before the first sign-in.</p>':'')+
     '</div></section></main>';
   if (mode==='signin'&&GOOGLE_CLIENT_ID&&navigator.onLine) {
@@ -2049,7 +2117,11 @@ async function useDeviceUnlock(button,automatic=false) {
     if ((await getVault())?.generation!==vault.generation) throw new Error('The saved workspace changed. Try again.');
     reopenVault(vault,output);
   } catch (error) {
-    if (!automatic) authError(error.name==='NotAllowedError'?'Device verification was cancelled. Try again or use your CRM PIN.':errorText(error));
+    if (automatic) {
+      authError('Tap Use fingerprint / device unlock to retry, or enter your CRM PIN.');
+    } else {
+      authError(error.name==='NotAllowedError'?'Device verification was cancelled. Try again or use your CRM PIN.':errorText(error));
+    }
   } finally {
     unlockInProgress=false;
     button.disabled=false;
@@ -2192,6 +2264,15 @@ document.addEventListener('click',event=>{
     void requestInstall().catch(error=>toast(errorText(error)));
     return;
   }
+  if (target.dataset.go?.startsWith('pinKey:')) {
+    const field=one('#auth-form[data-mode=unlock] [name=pin]');
+    const digit=target.dataset.go.slice(7);
+    if(field) {
+      if(digit==='Delete') field.value=field.value.slice(0,-1);
+      else if(/^\d$/.test(digit)&&field.value.length<12) field.value+=digit;
+    }
+    return;
+  }
   if (target.dataset.go==='deviceUnlock') {void useDeviceUnlock(target);return;}
   if (target.dataset.go==='dialogClose') return closeDialog();
   if (!workspace || !key) return;
@@ -2220,6 +2301,11 @@ document.addEventListener('input',event=>{
   }
 });
 document.addEventListener('change',event=>{
+  if (event.target.name==='payrollEmployee'||event.target.name==='payrollKind') {
+    if(event.target.name==='payrollEmployee') payrollEmployee=event.target.value;
+    else payrollKind=event.target.value;
+    return render({preserve:true});
+  }
   const target=event.target;
   if (target.id==='status-filter') {statusFilter=target.value;render({preserve:true});}
   if (target.id==='sort-filter') {sort=target.value;render({preserve:true});}
@@ -2456,14 +2542,37 @@ function activityPage(section) {
       html(row.date),html(info('suppliers',row.supplier)),html(info('inventory',row.item)),html(row.quantity),
       html(amount(row.amount)),html(amount(row.paid)),tag(row.status),permitted(actor,section,'add')?
         row.status==='Ordered'?actionLink('Receive','receivePurchase:'+row.id):row.status==='Received'?actionLink('Pay','payPurchase:'+row.id):'':''));
-  if (section==='payroll') return heading('Salary & advances','Record payroll payments, advances and repayments.',exportsBar(section)+
-    (permitted(actor,section,'add')?button('+ Staff payment','payroll',true):''))+
-    sections(workspace.payroll??[],['Date','Staff member','Type','Amount','Account'],row=>tr(
-      html(row.date),html(info('staff',row.employee)),tag(row.kind),html(amount(row.amount)),html(row.cash)));
+  if (section==='payroll') return payrollPage();
   const views=workspace.reportViews?.[actor.id]??workspace.reportViews??[];
   return heading('Saved reports','Open your saved financial report views.',button('Save a view','saveReport',true))+
     sections(views,['Name','From','Through',''],row=>tr(html(row.name),html(row.from||'All dates'),html(row.to||'All dates'),
       actionLink('Open report','openReport:'+row.id)));
+}
+
+let payrollEmployee='';
+let payrollKind='';
+function payrollRows() {
+  return (workspace.payroll??[]).filter(row=>(!payrollEmployee||row.employee===payrollEmployee)&&(!payrollKind||row.kind===payrollKind));
+}
+function payrollPage() {
+  const all=workspace.payroll??[];
+  const report=new Map();
+  for(const row of all) {
+    if(payrollEmployee&&row.employee!==payrollEmployee) continue;
+    if(!report.has(row.employee)) report.set(row.employee,{Advance:0,Recovery:0,Salary:0,Commission:0});
+    const totals=report.get(row.employee);
+    if(Object.hasOwn(totals,row.kind)) totals[row.kind]+=row.amount;
+  }
+  return heading('Staff payments','Salary, commission and advance balances by staff member.',exportsBar('payroll')+
+    (permitted(actor,'payroll','add')?button('+ Staff payment','payroll',true):''))+
+    '<div class="panel form-grid">'+select('payrollEmployee','Staff member',choices('staff'),payrollEmployee,'All staff')+
+    select('payrollKind','Transaction type',['Salary','Commission','Advance','Recovery'],payrollKind,'All types')+'</div>'+
+    '<section class="panel"><h2>Advance balances</h2>'+sections([...report],['Staff','Advances','Recovered','Outstanding','Salary paid','Commission paid'],
+      ([id,row])=>tr(html(info('staff',id)),html(amount(row.Advance)),html(amount(row.Recovery)),html(amount(row.Advance-row.Recovery)),
+        html(amount(row.Salary)),html(amount(row.Commission))))+'</section>'+
+    '<section class="panel"><h2>Payment history</h2>'+sections(payrollRows().slice().sort((a,b)=>b.date.localeCompare(a.date)),
+      ['Date','Staff member','Type','Amount','Account'],row=>tr(html(row.date),html(info('staff',row.employee)),
+        tag(row.kind),html(amount(row.amount)),html(row.cash)))+'</section>';
 }
 
 function templateDialog(id) {

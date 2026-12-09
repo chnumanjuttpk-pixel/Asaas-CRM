@@ -8,7 +8,7 @@ export const modules = {
     interest:'Interest',assigned:'Assigned agent',stage:'Stage',notes:'Notes',cnic:'CNIC'}},
   clients:{name:'Clients',fields:{name:'Name',phone:'Phone',email:'Email',address:'Address',notes:'Notes',cnic:'CNIC'}},
   inventory:{name:'Inventory',fields:{name:'Plot / item',category:'Category',size:'Size',price:'Price',
-    location:'Location',project:'Project',status:'Status',description:'Description',dealer:'Dealer',customerName:'Customer name',customerPhone:'Customer phone',quantity:'Quantity',reorder:'Reorder level',cover:'Cover image'}},
+    location:'Location',project:'Project',status:'Status',description:'Description',dealer:'Dealer',quantity:'Quantity',reorder:'Reorder level',cover:'Cover image'}},
   dealers:{name:'Dealers',fields:{name:'Name',phone:'Phone',email:'Email',cnic:'CNIC',area:'Area',rate:'Commission %',cover:'Photo'}},
   followups:{name:'Follow-ups',fields:{name:'Subject',lead:'Lead',assigned:'Assigned agent',due:'Due date',status:'Status',notes:'Notes'}},
   tasks:{name:'Tasks',fields:{name:'Task',assigned:'Assignee',due:'Due date',status:'Status',notes:'Notes'}},
@@ -52,13 +52,13 @@ export function permitted(actor, section, action) {
   if (!actor || actor.disabled) return false;
   if (actor.role === 'Owner' || actor.role === 'Admin') return true;
   if (section==='approvals'&&actor.role==='Sales Agent') return action==='view';
-  if (action === 'export') return false;
+  if (action === 'export') {
+    return (actor.role==='Client'&&['booking','payments'].includes(section)) ||
+      (actor.role==='Dealer'&&['booking','commissions','inventory'].includes(section));
+  }
   if (action === 'delete' || action === 'approve') return false;
   if (actor.role === 'Viewer') return action === 'view' && !finance.has(section) && !managerOnly.has(section);
-  if (actor.role === 'Accountant') {
-    if (action === 'add') return ['payments','expenses','vouchers'].includes(section);
-    return action === 'view' && !managerOnly.has(section) && section !== 'members';
-  }
+  if (actor.role === 'Accountant') return action === 'view' && !managerOnly.has(section) && section !== 'members';
   if (actor.role === 'Manager') return !finance.has(section) && !managerOnly.has(section) &&
     (action === 'view' || !['payments','commissions'].includes(section));
   if (actor.role === 'Sales Agent') return action === 'view' ? agentView.has(section) : agentWrite.has(section);
@@ -127,16 +127,6 @@ export function workspaceView(state, actor) {
   for (const [section, rows] of Object.entries(state.collections)) {
     if (planAllows(state.subscription.plan,section)&&permitted(actor, section, 'view')) copy.collections[section] = rows.filter(row => visible(actor, section, row, state));
   }
-  if (actor.role === 'Dealer') {
-    if (copy.collections.clients) copy.collections.clients = copy.collections.clients.map(row=>({
-      id:row.id,deletedAt:row.deletedAt,values:{name:row.values.name}
-    }));
-    if (copy.collections.inventory) copy.collections.inventory = copy.collections.inventory.map(row=>{
-      const {customerName,customerPhone,...values}=row.values;
-      const {customerName: nameClock,customerPhone: phoneClock,...fieldClocks}=row.fieldClocks ?? {};
-      return {...row,values,fieldClocks};
-    });
-  }
   for (const [section,key] of [['booking','bookings'],['payments','payments'],['commissions','commissions'],
     ['accounts','accounts'],['vouchers','vouchers'],['audit','audit'],['expenses','expenses'],['purchases','purchases'],['stock','stock'],['payroll','payroll'],['approvals','approvals']]) {
     if (planAllows(state.subscription.plan,section)&&permitted(actor,section,'view')) copy[key] = (state[key] ?? []).filter(row => visible(actor,section,row,state));
@@ -157,7 +147,6 @@ export function workspaceView(state, actor) {
       .filter(row=>itemIds.has(row.id)).map(row=>({...row,values:{name:row.values.name}}));
   }
   if (state.settings.logo) copy.settings.logo = state.settings.logo;
-  copy.settings.logoVisible = state.settings.logoVisible !== false;
   if (privileged(actor)) {
     copy.conflicts = state.conflicts;
     if(planAllows(state.subscription.plan,'alerts')) copy.mail = state.mail ?? [];
@@ -390,7 +379,7 @@ function transfer(state,actor,cmd,now) {
 }
 
 function expenseAction(state,actor,cmd,now) {
-  if (!permitted(actor,'expenses','add')) throw new Error('Expense permission denied');
+  if (!privileged(actor)) throw new Error('Expense permission denied');
   const amount=numeric(cmd.amount,'Expense');
   const tax=numeric(cmd.tax ?? 0,'Withholding');
   const name=textField(cmd.name,'name');
@@ -464,10 +453,10 @@ function purchaseAction(state,actor,cmd,now) {
 function payrollAction(state,actor,cmd,now) {
   if(!privileged(actor)||!active(state.collections.staff,cmd.employee)) throw new Error('Staff payment unavailable');
   const amount=numeric(cmd.amount,'Staff payment');
-  if(!amount||!['Salary','Advance','Recovery'].includes(cmd.kind)) throw new Error('Invalid staff payment');
+  if(!amount||!['Salary','Advance','Recovery','Commission'].includes(cmd.kind)) throw new Error('Invalid staff payment');
   checkCash(cmd.cash);
   const lines=cmd.kind==='Recovery'?twoLines(cmd.cash,'staffAdvance',amount):
-    twoLines(cmd.kind==='Advance'?'staffAdvance':'salaryExpense',cmd.cash,amount);
+    twoLines(cmd.kind==='Advance'?'staffAdvance':cmd.kind==='Commission'?'commExp':'salaryExpense',cmd.cash,amount);
   if(cmd.kind==='Recovery'){
     const due=(state.payroll??[]).filter(row=>row.employee===cmd.employee).reduce((sum,row)=>
       sum+(row.kind==='Advance'?row.amount:row.kind==='Recovery'?-row.amount:0),0);
@@ -543,14 +532,6 @@ export function applyCommand(previous,actor,cmd,now,track = true) {
   if (!planAllows(previous.subscription.plan,section)) {
     throw new Error('Module is unavailable on this plan');
   }
-  if (!privileged(actor) && ['book','receipt','expense','voucher'].includes(cmd.type)) {
-    const day = 86400000;
-    const today = Math.floor((now + 5*3600000)/day);
-    const posting = Date.parse(cmd.date + 'T00:00:00Z')/day;
-    if (!Number.isFinite(posting) || posting < today-7 || posting > today) {
-      throw new Error('Posting date must be within the last seven days');
-    }
-  }
   const state = JSON.parse(JSON.stringify(previous));
   if (['upsert','delete','restore'].includes(cmd.type)) recordCommand(state,actor,cmd,now);
   else if (cmd.type === 'book') book(state,actor,cmd,now);
@@ -587,7 +568,6 @@ export function applyCommand(previous,actor,cmd,now,track = true) {
   else if (cmd.type === 'voucher') {
     if (!permitted(actor,'vouchers','add')) throw new Error('Voucher permission denied');
     state.manualVoucherIds ??= [];
-    if (cmd.reversalOf && !privileged(actor)) throw new Error('Reversal permission denied');
     if (cmd.reversalOf && !state.manualVoucherIds.includes(cmd.reversalOf)) throw new Error('Use the original workflow to correct a linked posting');
     ledger(state,actor,cmd,now,cmd.kind,cmd.lines,'',cmd.reversalOf ?? null);
     state.manualVoucherIds.push(cmd.id);
@@ -626,7 +606,6 @@ export function applyCommand(previous,actor,cmd,now,track = true) {
       if (!Number.isInteger(cmd.lateFee.days)||cmd.lateFee.days<1||cmd.lateFee.days>365) throw new Error('Invalid late-fee timing');
       state.settings.lateFee={days:cmd.lateFee.days,amount:numeric(cmd.lateFee.amount,'Late fee')};
     }
-    if (typeof cmd.logoVisible==='boolean') state.settings.logoVisible=cmd.logoVisible;
     if (cmd.logo !== undefined) {
       if (cmd.logo && !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(cmd.logo)) throw new Error('Invalid logo');
       state.settings.logo = textField(cmd.logo,'cover');
