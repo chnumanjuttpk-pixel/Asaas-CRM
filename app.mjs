@@ -113,16 +113,18 @@ function active(section) {
   return (workspace?.collections?.[section] ?? []).filter(item => !item.deletedAt);
 }
 
-function available(id) {
+function available(id) {return availableFor(id,actor);}
+
+function availableFor(id,subject) {
   if (['suppliers','stock','purchases'].includes(id)) return false;
   if (saved?.revoked) return id==='health';
   if (id === 'dashboard' || ['design','health'].includes(id)) return true;
-  if (id === 'connections') return ['Owner','Admin'].includes(actor?.role);
+  if (id === 'connections') return ['Owner','Admin'].includes(subject?.role);
   if (id === 'platform') return session?.superAdmin === true;
   if (!planAllows(workspace?.subscription?.plan,id)) return false;
-  if (id === 'company') return permitted(actor,'alerts','edit');
-  if (id === 'finance') return permitted(actor,'vouchers','view');
-  return permitted(actor,id,'view');
+  if (id === 'company') return permitted(subject,'alerts','edit');
+  if (id === 'finance') return permitted(subject,'vouchers','view');
+  return permitted(subject,id,'view');
 }
 
 function info(section,id) {return active(section).find(row => row.id === id)?.values.name ?? '—';}
@@ -371,7 +373,7 @@ const themes = {
   'Teal Command': ['#5aefe0','#091b22','#142d36','#eafcf9','teal-command']
 };
 const defaultPreset = 'Violet Studio';
-const interfaceVersion = 'V18';
+const interfaceVersion = 'V19';
 const appName = 'Asaas';
 const appIcon = './icon-192.png';
 
@@ -1418,6 +1420,27 @@ async function membersDialog() {
       ':'+(row.disabled?'yes':'no'))))+ '<div class="dialog-actions">'+button('Invite user','member',true)+'</div>');
 }
 
+function roleAccessPreview(role,disabled=false) {
+  if(disabled) return '<p class="muted">This user cannot open the workspace while access is disabled.</p>';
+  const subject={role};
+  const recordScope={
+    'Sales Agent':'Inventory is view-only. Leads, clients and related records are limited to the agent’s own or assigned records.',
+    Client:'Bookings and receipts are limited to the linked client.',
+    Dealer:'Property, client, booking and commission records are limited to the linked dealer.'
+  };
+  return (recordScope[role]?'<p class="muted">'+html(recordScope[role])+'</p>':'')+
+    '<div class="role-access-groups">'+Object.entries(groups).filter(([key])=>key!=='dashboard').map(([, [group,pages]])=>
+      '<section><h3>'+html(group)+'</h3><ul>'+pages.map(id=>
+        '<li><span>'+html(title(id))+'</span><b data-access="'+(availableFor(id,subject)?'yes':'no')+'">'+
+        (availableFor(id,subject)?'Can open':'No access')+'</b></li>').join('')+'</ul></section>'
+    ).join('')+'</div>';
+}
+
+function roleAccessField(role,disabled=false) {
+  return '<details class="wide role-access" open><summary>What this role can open</summary>'+
+    '<div class="role-access-preview">'+roleAccessPreview(role,disabled)+'</div></details>';
+}
+
 async function staffLogin(id) {
   if(!['Owner','Admin'].includes(actor.role)) throw new Error('User management permission denied');
   const record=active('staff').find(row=>row.id===id);
@@ -1429,10 +1452,10 @@ async function staffLogin(id) {
   const existing=users.find(user=>user.email===email);
   if(existing) return showDialog('Staff login', '<p>'+html(email)+'</p><p>'+
     html(existing.disabled?'Access disabled. Manage it in Workspace users.':'Workspace access is active as '+existing.role+'.')+
-    '</p>'+button('Workspace users','membersList'));
+    '</p>'+roleAccessField(existing.role,existing.disabled)+button('Workspace users','membersList'));
   formPanel('Set up staff login','The staff member opens the same Asaas link and signs in with an email code sent to their address.',
-    '<p class="wide">'+html(email)+'</p>'+select('role','Staff role',['Sales Agent','Manager','Accountant','Viewer'],'Sales Agent'),
-    async ({role})=>{
+    '<p class="wide">'+html(email)+'</p>'+select('role','Staff role',['Sales Agent','Manager','Accountant','Viewer'],'Sales Agent')+
+    roleAccessField('Sales Agent'),async ({role})=>{
       const current=await api('members',{companyId});
       if(current.some(user=>user.email===email)) throw new Error('Access already exists. Open Workspace users to manage it.');
       await api('changeMember',{email,role,companyId,createOnly:true});
@@ -1445,7 +1468,8 @@ function memberForm(email='',role='Sales Agent',disabled='no') {
     input('email','Email',email,'email','required')+select('role','Role',options.role,role)+
     select('disabled','Disable access',[['no','No'],['yes','Yes']],disabled)+
     select('clientId','Client portal record',choices('clients'),'','Only for Client role')+
-    select('dealerId','Dealer profile',choices('dealers'),'','Only for Dealer role'),async data=>{
+    select('dealerId','Dealer profile',choices('dealers'),'','Only for Dealer role')+
+    roleAccessField(role,disabled==='yes'),async data=>{
       await api('changeMember',{...data,disabled:data.disabled==='yes',companyId:workspace.companyId});
       toast('Workspace access saved');
     });
@@ -2307,6 +2331,11 @@ document.addEventListener('change',event=>{
     return render({preserve:true});
   }
   const target=event.target;
+  const roleForm=target.closest('form');
+  if(roleForm && ['role','disabled'].includes(target.name)) {
+    const preview=one('.role-access-preview',roleForm);
+    if(preview) preview.innerHTML=roleAccessPreview(roleForm.elements.role.value,roleForm.elements.disabled?.value==='yes');
+  }
   if (target.id==='status-filter') {statusFilter=target.value;render({preserve:true});}
   if (target.id==='sort-filter') {sort=target.value;render({preserve:true});}
   if (target.id==='stage-change') void moveStage(target.dataset.id,target.value).catch(error=>toast(errorText(error)));

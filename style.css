@@ -912,3 +912,14 @@ body{background:radial-gradient(ellipse at 88% 5%,var(--page-glow,transparent),t
 .pin-keypad button:last-child{font-size:.78rem}
 .pin-keypad button:active{background:#d7e0ff}
 .biometric-entry svg{width:25px;height:25px}
+
+.role-access{padding:9px 11px;border:1px solid var(--line);border-radius:12px;background:var(--surface-top)}
+.role-access summary{cursor:pointer;font-weight:700;padding:4px 0}
+.role-access-preview{margin-top:7px}
+.role-access-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:7px;margin-top:7px}
+.role-access-groups section{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:7px}
+.role-access-groups h3{margin:0 0 4px;font-size:.84rem}
+.role-access-groups ul{list-style:none;margin:0;padding:0}
+.role-access-groups li{display:flex;justify-content:space-between;gap:5px;padding:3px 0;font-size:.75rem}
+.role-access-groups b{white-space:nowrap;color:var(--muted)}
+.role-access-groups [data-access=yes]{color:var(--brand)}
