@@ -121,7 +121,7 @@ export function workspaceView(state, actor) {
     companyId:state.companyId,name:state.name,currency:state.currency,revision:state.revision,
     changedAt:state.changedAt,collections:{},bookings:[],payments:[],commissions:[],accounts:[],
     vouchers:[],expenses:[],purchases:[],stock:[],payroll:[],approvals:[],closedYears:[],closedMonths:[],audit:[],conflicts:[],operations:{},
-    themes:{[actor.id]:state.themes[actor.id]},settings:{discountThreshold:state.settings.discountThreshold},
+    themes:{[actor.id]:state.themes[actor.id]},displayNames:{[actor.id]:state.displayNames?.[actor.id] || ''},settings:{discountThreshold:state.settings.discountThreshold},
     subscription:actor.role==='Owner'?state.subscription:{plan:state.subscription.plan,expires:state.subscription.expires}
   };
   for (const [section, rows] of Object.entries(state.collections)) {
@@ -582,6 +582,10 @@ export function applyCommand(previous,actor,cmd,now,track = true) {
     const account = {id:cmd.id,name:cmd.name,type:cmd.kind};
     state.accounts.push(account);
     log(state,actor,now,'add','accounts',null,account);
+  } else if (cmd.type === 'displayName') {
+    const name = typeof cmd.name === 'string' ? cmd.name.trim() : '';
+    if (!name || name.length > 60 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('Enter a display name of 1 to 60 characters');
+    state.displayNames = {...state.displayNames,[actor.id]:name};
   } else if (cmd.type === 'theme') {
     const theme = cmd.theme;
     if (!theme || typeof theme !== 'object' || JSON.stringify(theme).length > 2000) throw new Error('Invalid theme');
