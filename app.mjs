@@ -1,4 +1,4 @@
-import {openWorldChat} from './world-chat.mjs';
+import {mountAsaasChat,openWorldChat} from './world-chat.mjs';
 import {attachStaffChat} from './staff-chat.mjs';
 import {API_URL,GOOGLE_CLIENT_ID} from './config.mjs';
 import {applyCommand,bookingBalance,modules,permitted,planAllows,scheduleBalances,stages} from './core/workspace.mjs';
@@ -33,10 +33,10 @@ const groups = {
   dashboard:['Dashboard',[]],crm:['CRM',['leads','clients','dealers']],
   inventory:['Inventory',['inventory','documents']],sales:['Sales',['booking','payments','commissions','approvals']],
   finance:['Finance',['finance','expenses','vouchers','accounts','budgets','reportViews','audit']],
-  work:['Work',['followups','tasks','staff','staffChat','attendance','payroll','templates']],
+  work:['Work',['followups','tasks','staff','staffChat','worldChat','attendance','payroll','templates']],
   settings:['Settings',['design','company','members','alerts','billing','health','connections','tickets']]
 };
-const labels = {staffChat:'Staff Chat',finance:'Reports',design:'Design Center',company:'Company',health:'Health & backup',connections:'Lead connections',platform:'Platform admin'};
+const labels = {staffChat:'Staff Chat',worldChat:'Asaas Chat',finance:'Reports',design:'Design Center',company:'Company',health:'Health & backup',connections:'Lead connections',platform:'Platform admin'};
 const title = id => labels[id] ?? modules[id]?.name ?? 'Dashboard';
 const statuses = ['Available','On Hold','Booked','Sold'];
 const options = {
@@ -121,7 +121,7 @@ function availableFor(id,subject) {
   if (['suppliers','stock','purchases'].includes(id)) return false;
   if (saved?.revoked) return id==='health';
   if (id === 'dashboard' || ['design','health'].includes(id)) return true;
-  if (id === 'staffChat') return canOpenStaffChat(subject);
+  if (id === 'staffChat' || id === 'worldChat') return canOpenStaffChat(subject);
   if (id === 'connections') return ['Owner','Admin'].includes(subject?.role);
   if (id === 'platform') return session?.superAdmin === true;
   if (!planAllows(workspace?.subscription?.plan,id)) return false;
@@ -457,10 +457,17 @@ const staffChat = attachStaffChat({
   }
 });
 
+const requestAsaasChat = (operation,payload) => api('worldChat',{operation,payload},null);
+let asaasChatPage;
+
 function render({preserve=false}={}) {
   staffChat.reset();
   if (!workspace || !actor) return;
   if (!available(route)) route=saved?.revoked?'health':'dashboard';
+  if (route !== 'worldChat' && asaasChatPage) {
+    asaasChatPage.dispose();
+    asaasChatPage = undefined;
+  }
   document.title=appName;
   const y=window.scrollY;
   const theme=currentTheme();
@@ -474,13 +481,17 @@ function render({preserve=false}={}) {
     '<button class="search-launch" data-go="search">'+svg('search')+'<span>Search workspace</span><kbd>Ctrl K</kbd></button></div>'+
     '<div class="top-actions"><button class="icon-btn install-launch" title="Install app" aria-label="Install app" data-go="install">'+svg('plus')+'</button><button class="sync-pill" data-go="sync">Synced</button>'+
     (canOpenStaffChat()?'<button class="icon-btn" title="Staff Chat" aria-label="Staff Chat" data-go="staffChat">💬</button>':'')+
-    '<button type="button" class="icon-btn" title="World Chat" aria-label="World Chat" data-go="worldChat">🌐</button>'+ 
+    (available('worldChat')?'<button type="button" class="icon-btn" title="Asaas Chat" aria-label="Asaas Chat" data-go="worldChat">🌐</button>':'')+
     '<button class="icon-btn" title="Notifications" data-go="notifications">'+svg('bell')+'</button>'+
     '<button class="avatar" title="My profile" aria-label="My profile" data-go="myProfile">'+profileAvatar()+'</button></div></header>'+
     mobileDock()+'<main id="main" tabindex="-1"><div id="notice"></div>'+
     (route === 'dashboard' ? '' : '<div class="crumb"><button data-go="back">'+svg('back')+' Back</button><span>Dashboard <span class="muted">/</span> '+html(title(route))+'</span></div>')+
     groupTabs()+page()+'</main></div></div>';
   if (route === 'staffChat') staffChat.mountPage(one('#staff-chat-page'));
+  if (route === 'worldChat') {
+    asaasChatPage ??= mountAsaasChat(requestAsaasChat);
+    one('#asaas-chat-page').append(asaasChatPage.element);
+  }
   if (!preserve) one('#main')?.classList.add('page-enter');
   statusView();
   if (preserve) window.scrollTo(0,y);
@@ -1364,6 +1375,7 @@ function page() {
   switch (route) {
     case 'dashboard': return dashboard();
     case 'staffChat': return heading('Staff Chat','')+'<section id="staff-chat-page"></section>';
+    case 'worldChat': return heading('Asaas Chat','')+'<section id="asaas-chat-page"></section>';
     case 'booking': return bookingsPage();
     case 'payments': return paymentsPage();
     case 'commissions': return commissionsPage();
@@ -1682,7 +1694,7 @@ async function phoneNotifications() {
 }
 
 async function action(raw) {
-  if (raw === 'worldChat') return openWorldChat((operation,payload) => api('worldChat',{operation,payload},null));
+  if (raw === 'worldChat') return navigation('worldChat');
   if (raw === 'staffChat') return navigation('staffChat');
   const [verb,first,second,third]=raw.split(':');
   if (verb==='issueStaffCode') return staffPinForm(decodeURIComponent(first));
@@ -2156,6 +2168,10 @@ async function action(raw) {
 }
 
 function authView(mode,message='') {
+  if (asaasChatPage) {
+    asaasChatPage.dispose();
+    asaasChatPage = undefined;
+  }
   staffChat.reset();
   themeApply({});
   const inputs={
@@ -2199,7 +2215,7 @@ function authView(mode,message='') {
     (mode==='signin'&&resumeRequested?'<button class="text-button" type="button" id="cancel-reconnect">Return to workspace</button>':'')+
     (mode==='signin'&&!emailRequested&&!staffCodeMode?'<button class="text-button" type="button" id="forgot-password">Forgot password?</button>':'')+
     '</form><div id="google-button"></div>'+
-    ((mode==='signin'||mode==='unlock')?'<button class="secondary" type="button" data-go="worldChat">World Chat · Create account or sign in</button>':'')+
+    ((mode==='signin'||mode==='unlock')?'<button class="secondary" type="button" data-go="asaasChatSignin">Asaas Chat · Create account or sign in</button>':'')+
     (mode==='signin'&&!API_URL?'<p class="muted">Deployment setup is required before the first sign-in.</p>':'')+
     '</div></section></main>';
   if (mode==='signin'&&GOOGLE_CLIENT_ID&&navigator.onLine) {
@@ -2457,7 +2473,7 @@ document.addEventListener('click',event=>{
   }
   if (target.dataset.go==='deviceUnlock') {void useDeviceUnlock(target);return;}
   if (target.dataset.go==='dialogClose') return closeDialog();
-  if (target.dataset.go==='worldChat') {void action('worldChat').catch(error=>toast(errorText(error)));return;}
+  if (target.dataset.go==='asaasChatSignin') {openWorldChat(requestAsaasChat);return;}
   if (!workspace || !key) return;
   void action(target.dataset.go).catch(error=>toast(errorText(error)));
 });
