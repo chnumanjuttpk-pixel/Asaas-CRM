@@ -48,7 +48,7 @@ const displayDate = value => value ? new Date(value).toLocaleString() : '—';
 let saved, key, salt, generation, workspace, session, actor, authEmail = '', emailRequested = false;
 let route = 'dashboard', filter = '', statusFilter = '', sort = 'recent', limit = 50, pipeline = false;
 let syncRunning = false, writing = false, nextRetry = 0, retryDelay = 1000, onlineError = '';
-let passwordMode=false, resetPasswordMode=false;
+let passwordMode=false, resetPasswordMode=false, staffCodeMode=false;
 let reportFrom='',reportTo='',dashboardFrom='',dashboardTo='';
 let pinTries = 0, nextPin = 0, firstResult, openedAt = 0, activityAt = Date.now(), updateWorker;
 let followupView='All';
@@ -351,7 +351,7 @@ function sidebar(theme) {
     '<span><strong>'+appName+'</strong></span></button>'+
     '<nav aria-label="Main navigation">'+buttons.join('')+'</nav><div class="sidebar-bottom">'+
     '<button class="nav-item" data-go="health">'+svg('sync')+'<span>Sync & backup</span></button>'+
-    '<button class="nav-item" data-go="lock">'+svg('lock')+'<span>Lock workspace</span></button></div></aside>';
+    '<button class="nav-item" data-go="lock">'+svg('lock')+'<span>Lock workspace</span></button><button class="nav-item" data-go="logout"><span>Sign out</span></button></div></aside>';
 }
 
 function mobileDock() {
@@ -1500,6 +1500,27 @@ function roleAccessField(role,disabled=false) {
     '<div class="role-access-preview">'+roleAccessPreview(role,disabled)+'</div></details>';
 }
 
+function staffCodeDialog(email,result) {
+  const expiry = new Intl.DateTimeFormat('en-PK',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Karachi'}).format(result.validUntil);
+  const opened = showDialog('Staff sign-in code',
+    '<p>'+html(email)+'</p><p>This code can be used once. It expires '+html(expiry)+' (Pakistan time).</p>'+
+    '<p>The staff member opens Asaas, selects Use staff code, and enters their email and this code.</p>'+
+    '<label>Staff sign-in code<input id="staff-code-value" readonly value="'+html(result.code)+'"></label>'+
+    '<div class="dialog-actions"><button type="button" class="secondary" id="copy-staff-code">Copy code</button>'+
+    button('Done','dialogClose')+'</div>');
+  if (opened) one('#copy-staff-code',modal).onclick = async () => {
+    const field=one('#staff-code-value',modal);
+    try {await navigator.clipboard.writeText(field.value);toast('Staff code copied');}
+    catch {field.select();}
+  };
+}
+
+async function issueStaffCode(email) {
+  const companyId=workspace.companyId;
+  const result=await api('issueStaffLoginCode',{email,companyId});
+  if (workspace?.companyId===companyId) staffCodeDialog(email,result);
+}
+
 async function staffLogin(id) {
   if(!['Owner','Admin'].includes(actor.role)) throw new Error('User management permission denied');
   const record=active('staff').find(row=>row.id===id);
@@ -1511,14 +1532,16 @@ async function staffLogin(id) {
   const existing=users.find(user=>user.email===email);
   if(existing) return showDialog('Staff login', '<p>'+html(email)+'</p><p>'+
     html(existing.disabled?'Access disabled. Manage it in Workspace users.':'Workspace access is active as '+existing.role+'.')+
-    '</p>'+roleAccessField(existing.role,existing.disabled)+button('Workspace users','membersList'));
-  formPanel('Set up staff login','The staff member opens the same Asaas link and signs in with an email code sent to their address.',
+    '</p>'+roleAccessField(existing.role,existing.disabled)+
+    (!existing.disabled && !['Owner','Client','Dealer'].includes(existing.role) && (existing.role!=='Admin'||actor.role==='Owner') ?
+      button('Generate staff code','issueStaffCode:'+encodeURIComponent(email),true) : '')+button('Workspace users','membersList'));
+  formPanel('Set up staff login','Enable the staff account and generate a one-time code you can give to the staff member.',
     '<p class="wide">'+html(email)+'</p>'+select('role','Staff role',['Sales Agent','Manager','Accountant','Viewer'],'Sales Agent')+
     roleAccessField('Sales Agent'),async ({role})=>{
       const current=await api('members',{companyId});
       if(current.some(user=>user.email===email)) throw new Error('Access already exists. Open Workspace users to manage it.');
       await api('changeMember',{email,role,companyId,createOnly:true});
-    },{label:'Enable staff login',afterSave:()=>toast('Staff login enabled')});
+    },{label:'Enable staff login',afterSave:()=>{void issueStaffCode(email).catch(error=>toast('Staff access enabled. Reopen Staff login to generate a code. '+errorText(error)));}});
 }
 
 function memberForm(email='',role='Sales Agent',disabled='no') {
@@ -1608,6 +1631,7 @@ async function phoneNotifications() {
 async function action(raw) {
   if (raw === 'staffChat') return navigation('staffChat');
   const [verb,first,second,third]=raw.split(':');
+  if (verb==='issueStaffCode') return issueStaffCode(decodeURIComponent(first));
   if (verb==='companyCommission') {
     navigation('company');
     one('#commission-controls')?.scrollIntoView({block:'nearest'});
@@ -1653,7 +1677,7 @@ async function action(raw) {
     (profilePhoto()?button('Remove photo','removeProfilePhoto'):'')+
     (deviceUnlockEnabled?button('Remove device unlock','removeDeviceUnlock'):
       canUseDeviceUnlock()?button('Set up fingerprint / device unlock','setupDeviceUnlock'):'')+
-    button('Lock workspace','lock')+'</div>');
+    button('Lock workspace','lock')+button('Sign out','logout')+'</div>');
   if (verb==='editProfilePhoto') return formPanel('Profile photo','Choose a photo for this device.',
     input('photo','Profile photo','','file','accept="image/jpeg,image/png,image/webp" required'),
     async ({photo})=>{
@@ -2039,7 +2063,7 @@ async function action(raw) {
         '<div class="menu-links">'+items.map(id=>button(id==='dashboard'?'Overview':title(id),id)).join('')+'</div></details>':'';
     }).join('');
     const opened=showDialog('All sections','<div class="all-sections">'+sections+
-      (available('platform')?button('Platform admin','platform'):'')+button('Lock workspace','lock')+'</div>');
+      (available('platform')?button('Platform admin','platform'):'')+button('Lock workspace','lock')+button('Sign out','logout')+'</div>');
     if (opened) modal.classList.add('nav-sheet');
     return;
   }
@@ -2049,13 +2073,14 @@ async function action(raw) {
   if (verb==='logout') {
     if (writing) throw new Error('A save is already in progress');
     if (!navigator.onLine) throw new Error('Go online to sign out. You can lock this device while offline.');
-    if (saved.queue.length) throw new Error('Sync queued changes before signing out');
+    if (saved.queue.length || saved.staffChatOutbox?.length) throw new Error('Send or sync queued changes before signing out');
     if (!confirm('Sign out and remove the local copy of this workspace from this device?')) return;
     versionCounter++;
     writing=true;
     try {
       await api('logout',{companyId:workspace.companyId,deviceId:saved.deviceId});
       await clearVault(generation);
+      authEmail='';passwordMode=false;resetPasswordMode=false;staffCodeMode=false;emailRequested=false;
     } finally { writing=false; }
     return scheduleLock();
   }
@@ -2080,16 +2105,16 @@ function authView(mode,message='') {
     setup:input('pin','Create a device PIN','','password','required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password"')+
       input('confirm','Confirm PIN','','password','required inputmode="numeric" autocomplete="new-password"'),
     signin:input('email','Email address',authEmail,'email','required autocomplete="email"')+
-      (passwordMode?input('password','Password','','password','required minlength="12" autocomplete="current-password"'):emailRequested?input('code','Email code','','text','required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"'):''),
+      (staffCodeMode?input('staffCode','Staff sign-in code','','password','required maxlength="12" pattern="[A-Fa-f0-9]{12}" autocomplete="one-time-code"'):passwordMode?input('password','Password','','password','required minlength="12" autocomplete="current-password"'):emailRequested?input('code','Email code','','text','required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"'):''),
     choose:select('company','Company',workspaceChoices.map(row=>[row.id,row.name+' · '+row.role]),'','Create a new workspace')+
       input('name','New company name','','text','maxlength="100"'),
   };
   const primary={resetPassword:'Save new password',unlock:'Unlock workspace',setup:'Save PIN and open workspace',
-    signin:passwordMode?'Sign in':emailRequested?'Verify code':'Email a sign-in code',choose:'Continue'};
+    signin:(passwordMode||staffCodeMode)?'Sign in':emailRequested?'Verify code':'Email a sign-in code',choose:'Continue'};
   const titles={resetPassword:'Reset your password',unlock:'Welcome back',setup:'Secure this device',signin:'Sign in to your workspace',choose:'Open a workspace'};
   const details={resetPassword:'Email verified. Choose a new password of at least 12 characters.',unlock:'Use your device PIN to open your workspace, even offline.',
     setup:'Your PIN protects the local copy of your workspace on this device.',
-    signin:(resetPasswordMode?'Request a code to reset your password. ':'')+'Use an email code'+(GOOGLE_CLIENT_ID?' or sign in with Google.':'.'),
+    signin:staffCodeMode?'Enter the code given to you by your workspace owner.':(resetPasswordMode?'Request a code to reset your password. ':'')+'Use an email code'+(GOOGLE_CLIENT_ID?' or sign in with Google.':'.'),
     choose:'Select an existing company or enter a name to create one.'};
   const biometric=mode==='unlock'&&deviceUnlockEnabled&&canUseDeviceUnlock();
   const unlockDetails=mode==='unlock'&&!biometric?
@@ -2107,11 +2132,13 @@ function authView(mode,message='') {
       ).join('')+'</div>':'')+
     '<p class="form-error" id="auth-error" role="alert" '+(message?'':'hidden')+'>'+html(message)+'</p>'+
     '<button class="primary" type="submit">'+primary[mode]+'</button>'+
-    (mode==='signin'&&!emailRequested?'<button class="text-button" type="button" id="password-mode">'+
+    (mode==='signin'&&!resumeRequested&&!resetPasswordMode?'<button class="text-button" type="button" id="staff-code-mode">'+
+      (staffCodeMode?'Use an email code':'Use staff code')+'</button>':'')+
+    (mode==='signin'&&!emailRequested&&!staffCodeMode?'<button class="text-button" type="button" id="password-mode">'+
       (passwordMode?'Use an email code':'Sign in with a password')+'</button>':'')+
     (mode==='signin'&&emailRequested?'<button class="text-button" type="button" id="change-email">Use a different email</button>':'')+
     (mode==='signin'&&resumeRequested?'<button class="text-button" type="button" id="cancel-reconnect">Return to workspace</button>':'')+
-    (mode==='signin'&&!emailRequested?'<button class="text-button" type="button" id="forgot-password">Forgot password?</button>':'')+
+    (mode==='signin'&&!emailRequested&&!staffCodeMode?'<button class="text-button" type="button" id="forgot-password">Forgot password?</button>':'')+
     '</form><div id="google-button"></div>'+
     (mode==='signin'&&!API_URL?'<p class="muted">Deployment setup is required before the first sign-in.</p>':'')+
     '</div></section></main>';
@@ -2150,6 +2177,7 @@ async function signedIn(result) {
   }
   session=result;
   workspaceChoices=result.workspaces;
+  if (result.staffCode) return enroll(workspaceChoices[0].id);
   if (resetPasswordMode) return authView('resetPassword');
   authView('choose');
 }
@@ -2283,7 +2311,8 @@ document.addEventListener('submit',async event=>{
     }
     if (form.dataset.mode==='signin') {
       authEmail=data.email.trim().toLowerCase();
-      if (passwordMode) await signedIn(await api('password',{email:authEmail,password:data.password},undefined));
+      if (staffCodeMode) await signedIn(await api('staffCodeSignIn',{email:authEmail,code:data.staffCode},undefined));
+      else if (passwordMode) await signedIn(await api('password',{email:authEmail,password:data.password},undefined));
       else if (emailRequested) await signedIn(await api('verifyEmail',{email:authEmail,code:data.code},undefined));
       else {
         await api('startEmail',{email:authEmail},undefined);
@@ -2329,8 +2358,14 @@ document.addEventListener('submit',async event=>{
 });
 
 document.addEventListener('click',event=>{
-  const target=event.target.closest('[data-go],#change-email,#cancel-reconnect,#password-mode,#forgot-password');
+  const target=event.target.closest('[data-go],#change-email,#cancel-reconnect,#password-mode,#forgot-password,#staff-code-mode');
   if (!target) return;
+  if (target.id==='staff-code-mode') {
+    authEmail=one('[name=email]')?.value ?? authEmail;
+    staffCodeMode=!staffCodeMode;
+    resetPasswordMode=passwordMode=emailRequested=false;
+    authView('signin');return;
+  }
   if (target.id==='forgot-password') {
     authEmail=one('[name=email]')?.value ?? authEmail;
     resetPasswordMode=true;passwordMode=false;emailRequested=false;
