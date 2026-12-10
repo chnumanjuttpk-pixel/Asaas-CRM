@@ -1,3 +1,4 @@
+import {openWorldChat} from './world-chat.mjs';
 import {attachStaffChat} from './staff-chat.mjs';
 import {API_URL,GOOGLE_CLIENT_ID} from './config.mjs';
 import {applyCommand,bookingBalance,modules,permitted,planAllows,scheduleBalances,stages} from './core/workspace.mjs';
@@ -473,6 +474,7 @@ function render({preserve=false}={}) {
     '<button class="search-launch" data-go="search">'+svg('search')+'<span>Search workspace</span><kbd>Ctrl K</kbd></button></div>'+
     '<div class="top-actions"><button class="icon-btn install-launch" title="Install app" aria-label="Install app" data-go="install">'+svg('plus')+'</button><button class="sync-pill" data-go="sync">Synced</button>'+
     (canOpenStaffChat()?'<button class="icon-btn" title="Staff Chat" aria-label="Staff Chat" data-go="staffChat">💬</button>':'')+
+    '<button type="button" class="icon-btn" title="World Chat" aria-label="World Chat" data-go="worldChat">🌐</button>'+ 
     '<button class="icon-btn" title="Notifications" data-go="notifications">'+svg('bell')+'</button>'+
     '<button class="avatar" title="My profile" aria-label="My profile" data-go="myProfile">'+profileAvatar()+'</button></div></header>'+
     mobileDock()+'<main id="main" tabindex="-1"><div id="notice"></div>'+
@@ -1680,6 +1682,7 @@ async function phoneNotifications() {
 }
 
 async function action(raw) {
+  if (raw === 'worldChat') return openWorldChat((operation,payload) => api('worldChat',{operation,payload},null));
   if (raw === 'staffChat') return navigation('staffChat');
   const [verb,first,second,third]=raw.split(':');
   if (verb==='issueStaffCode') return staffPinForm(decodeURIComponent(first));
@@ -2196,6 +2199,7 @@ function authView(mode,message='') {
     (mode==='signin'&&resumeRequested?'<button class="text-button" type="button" id="cancel-reconnect">Return to workspace</button>':'')+
     (mode==='signin'&&!emailRequested&&!staffCodeMode?'<button class="text-button" type="button" id="forgot-password">Forgot password?</button>':'')+
     '</form><div id="google-button"></div>'+
+    ((mode==='signin'||mode==='unlock')?'<button class="secondary" type="button" data-go="worldChat">World Chat · Create account or sign in</button>':'')+
     (mode==='signin'&&!API_URL?'<p class="muted">Deployment setup is required before the first sign-in.</p>':'')+
     '</div></section></main>';
   if (mode==='signin'&&GOOGLE_CLIENT_ID&&navigator.onLine) {
@@ -2453,6 +2457,7 @@ document.addEventListener('click',event=>{
   }
   if (target.dataset.go==='deviceUnlock') {void useDeviceUnlock(target);return;}
   if (target.dataset.go==='dialogClose') return closeDialog();
+  if (target.dataset.go==='worldChat') {void action('worldChat').catch(error=>toast(errorText(error)));return;}
   if (!workspace || !key) return;
   void action(target.dataset.go).catch(error=>toast(errorText(error)));
 });
