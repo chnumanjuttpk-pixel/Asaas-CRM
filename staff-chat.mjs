@@ -2,8 +2,48 @@ import {installBubbleDrag} from './movable-bubble.mjs';
 import {attachStaffCalls} from './staff-call.mjs';
 
 export function attachStaffChat({getContext, request, updateOutbox, verifyDevice, openNotifications, previewCall}) {
+  const tones = {Soft:[440,554], Bell:[698,880], Digital:[480,720,480], Off:[]};
+  let audio;
+  const soundKey = (context,kind) => 'asaas-chat-sound:' + JSON.stringify([context.companyId,context.actorId,kind]);
+  function chosenSound(context,kind) {
+    try {
+      const value = localStorage.getItem(soundKey(context,kind));
+      if (Object.hasOwn(tones,value)) return value;
+    } catch {}
+    return kind === 'call' ? 'Bell' : 'Soft';
+  }
+  function playSound(kind, name) {
+    const context = getContext();
+    if (!context) return;
+    const notes = tones[name || chosenSound(context,kind)];
+    if (!notes?.length) return;
+    try {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      audio ||= new Audio();
+      void audio.resume().catch(() => {});
+      const start = audio.currentTime;
+      notes.forEach((note,index) => {
+        const oscillator = audio.createOscillator();
+        const gain = audio.createGain();
+        const at = start + index * .13;
+        oscillator.frequency.value = note;
+        gain.gain.setValueAtTime(.075,at);
+        gain.gain.exponentialRampToValueAtTime(.001,at + .16);
+        oscillator.connect(gain).connect(audio.destination);
+        oscillator.start(at);
+        oscillator.stop(at + .17);
+      });
+    } catch {}
+  }
   const panel = document.createElement('section');
   panel.className = 'staff-chat-panel';
+  panel.addEventListener('pointerdown',() => {
+    try {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      audio ||= new Audio();
+      void audio.resume().catch(() => {});
+    } catch {}
+  },{once:true});
   panel.hidden = true;
   panel.setAttribute('aria-label', 'Staff Chat');
   panel.innerHTML = `<header><strong>Quick chat</strong><button type="button" data-chat-close aria-label="Close chat">×</button></header>
@@ -16,7 +56,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         <button type="button" data-inbox-filter="group" aria-pressed="false">Groups</button>
       </div>
       <div class="staff-chat-people"></div>
-      <div class="staff-inbox-tools"><button type="button" data-chat-history hidden>Staff Chat History</button><button type="button" data-chat-alerts>Phone notifications</button><button type="button" data-chat-my-art>My profile</button></div>
+      <div class="staff-inbox-tools"><button type="button" data-chat-history hidden>Staff Chat History</button><button type="button" data-chat-alerts>Phone notifications</button><button type="button" data-chat-sounds>Sounds</button><button type="button" data-chat-my-art>My profile</button></div>
     </div>
     <div class="staff-chat-conversation">
       <div class="staff-thread-top"><button type="button" data-chat-back aria-label="Back to conversations">←</button>
@@ -319,6 +359,30 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     return field;
   }
 
+  const soundsButton = panel.querySelector('[data-chat-sounds]');
+  soundsButton.onclick = () => {
+    const context = matchContext();
+    if (!context) return;
+    const rows = [['send','Send message'],['notification','New message'],['call','Incoming call']].map(([kind,title]) => {
+      const row = document.createElement('label');
+      const select = document.createElement('select');
+      select.setAttribute('aria-label',title);
+      for (const name of Object.keys(tones)) select.add(new Option(name,name));
+      select.value = chosenSound(context,kind);
+      select.onchange = () => {
+        try {
+          localStorage.setItem(soundKey(context,kind),select.value);
+          playSound(kind,select.value);
+        } catch (error) {report(error);}
+      };
+      row.append(title,select,button('Preview',() => playSound(kind,select.value)));
+      return row;
+    });
+    const note = document.createElement('p');
+    note.textContent = 'Sounds apply on this device while Asaas is open. Background alerts use your phone’s notification sound.';
+    prompt('Chat sounds',[...rows,note]);
+  };
+
   panel.querySelector('[data-chat-my-art]').onclick = () => {
     const context = matchContext();
     if (!context) return;
@@ -342,14 +406,17 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   historyButton.onclick = async () => {
     const context = matchContext();
     if (!context?.owner) return;
+    const loading = document.createElement('p');
+    loading.textContent = 'Loading staff conversations…';
+    prompt('Staff Chat History',[loading]);
     try {
       const records = await request(context,'staffChatHistory',{});
-      if (matchContext()?.scope !== context.scope) return;
-      const actions = records.map(thread => button(thread.name + ' · ' + thread.count,async () => {
+      if (matchContext()?.scope !== context.scope || !dialog.open || !loading.isConnected) return;
+      const openThread = thread => button(thread.name + ' · ' + thread.count,async () => {
         try {
           const rows = await request(context,'staffChatHistory',{thread:thread.id});
           if (matchContext()?.scope !== context.scope) return;
-          prompt(thread.name,rows.map(row => {
+          prompt(thread.name,[button('Back to staff',listStaff),...rows.map(row => {
             const text = document.createElement('p');
             text.textContent = row.sender + ' · ' + dayFormat.format(new Date(row.at)) +
               (row.deleted ? ' · Deleted' : '') + ': ' + (row.body || row.attachment || 'Attachment');
@@ -366,13 +433,30 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
               } catch (error) {dialog.close();report(error);}
             }));
             return text;
-          }));
+          })]);
         } catch (error) {dialog.close();report(error);}
-      }));
-      const notice = document.createElement('p');
-      notice.textContent = 'Owner view. Deleted messages are retained here.';
-      prompt('Staff Chat History',[notice,...actions]);
-    } catch (error) {report(error);}
+      });
+      const members = new Map();
+      for (const thread of records) {
+        for (const member of thread.members || []) members.set(member.id,member);
+      }
+      function listStaff() {
+        const notice = document.createElement('p');
+        notice.textContent = 'Select a staff member to see their conversations.';
+        const directory = document.createElement('div');
+        directory.className = 'staff-history-directory';
+        for (const member of [...members.values()].sort((a,b) => a.name.localeCompare(b.name))) {
+          directory.append(button(member.name,() => prompt(member.name,[
+            button('Back to staff',listStaff),
+            ...records.filter(thread => thread.members?.some(person => person.id === member.id)).map(openThread)
+          ])));
+        }
+        if (!members.size) directory.append(...records.map(openThread));
+        if (!records.length) directory.textContent = 'No conversations recorded yet.';
+        prompt('Staff Chat History',[notice,directory]);
+      }
+      listStaff();
+    } catch (error) {if (loading.isConnected) loading.textContent = error.message;}
   };
   input.addEventListener('input',() => {
     if (!input.value.trim() || Date.now() - lastTypingAt < 2500) return;
@@ -413,7 +497,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   function applyConversationSettings() {
     const settings = roster.find(item => item.id === peer)?.settings;
     panel.dataset.theme = settings?.theme || 'Default';
-    panel.dataset.chatDepth = settings?.depth || 'flat';
+    panel.dataset.chatDepth = settings?.depth || 'depth';
   }
   settingsButton.onclick = () => {
     const context = matchContext();
@@ -439,7 +523,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     const depth = document.createElement('select');
     depth.setAttribute('aria-label','Chat appearance');
     depth.add(new Option('Flat','flat'),new Option('3D','depth'));
-    depth.value = current.depth || 'flat';
+    depth.value = current.depth || 'depth';
     const themePreview = document.createElement('div');
     themePreview.className = 'staff-chat-theme-preview';
     themePreview.append('Chat appearance preview');
@@ -456,7 +540,11 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
           try {changeChatLock(context,target,true);}
           catch (error) {dialog.close();report(error);}
         });
-    prompt('Chat settings',[theme,depth,themePreview,pin,favourite,lock,button('Change chat PIN',() => changePin(context)),artField('Chat wallpaper','wallpaper',context,target),button('Save changes',async () => {
+    const tabs = document.createElement('div');
+    tabs.className = 'staff-settings-links';
+    tabs.append(button('My profile',() => panel.querySelector('[data-chat-my-art]').click()),
+      button('Gallery',() => galleryButton.click()),button('Sounds',() => soundsButton.click()));
+    prompt('Chat settings',[tabs,theme,depth,themePreview,pin,favourite,lock,button('Change chat PIN',() => changePin(context)),artField('Chat wallpaper','wallpaper',context,target),button('Save changes',async () => {
       try {
         await request(context,'staffChatPreferences',{peer:target,theme:theme.value,depth:depth.value,pinPosition:pin.value,favourite:favourite.firstChild.checked});
         if (matchContext()?.scope !== context.scope) return;
@@ -466,11 +554,22 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       } catch (error) {dialog.close();report(error);}
     })]);
   };
-  galleryButton.onclick = () => {
+  galleryButton.onclick = async () => {
     const context = matchContext();
     const target = peer;
     if (!context || !target) return;
-    const files = visibleMessages.filter(message => message.attachment).slice().reverse();
+    const loading = document.createElement('p');
+    loading.textContent = 'Loading gallery…';
+    prompt('Shared media',[loading]);
+    let files;
+    try {
+      files = await request(context,'staffChatMedia',{peer:target,gallery:true});
+      if (!Array.isArray(files)) throw new Error('Deploy the updated StaffChat.gs to load the full gallery.');
+    } catch (error) {
+      if (loading.isConnected) loading.textContent = error.message;
+      return;
+    }
+    if (!dialog.open || !loading.isConnected || matchContext()?.scope !== context.scope || peer !== target) return;
     const filters = document.createElement('div');
     filters.className = 'staff-gallery-filters';
     const grid = document.createElement('div');
@@ -831,6 +930,11 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       if (forceRoster || !rosterLoaded || Date.now()-lastRosterAt >= (panel.hidden ? 6000 : 12000)) {
         const next = await request(context,'staffChatList');
         if (!same()) return;
+        if (rosterLoaded && next.some(item => item.unread && !item.latest?.mine &&
+            (panel.hidden || item.id !== peer) &&
+            item.latest?.at > (roster.find(previous => previous.id === item.id)?.latest?.at || 0))) {
+          playSound('notification');
+        }
         rosterLoaded = true;
         lastRosterAt = Date.now();
         refreshRoster(next);
@@ -839,11 +943,14 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       if (panel.hidden || !selected || (lockEnabled(context,selected) && unlocked !== selected)) return;
       const revision = lockRevision;
       const before = historyBefore;
-      const result = await request(context, 'staffChatOpen', {peer:selected,...(before ? {before} : {})});
+      const result = await request(context, 'staffChatOpen', {peer:selected,heartbeat:!document.hidden,...(before ? {before} : {})});
       if (!same() || selected !== peer || panel.hidden || revision !== lockRevision || before !== historyBefore) return;
       olderBefore = result.olderBefore;
       older.hidden = !olderBefore;
       latestButton.hidden = !before;
+      const previousNumber = messageSignature ? (visibleMessages.at(-1)?.number || 0) : undefined;
+      if (!before && previousNumber != null && result.messages.some(message =>
+        message.number > previousNumber && message.from !== context.actorId)) playSound('notification');
       visibleMessages = result.messages;
       for (const item of visibleMessages) confirmedSends.delete(item.id);
       renderPending(matchContext().outbox);
@@ -856,7 +963,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         availability.some(item => item.online) ? 'Online' : lastSeen ? 'Last active ' + new Date(lastSeen).toLocaleString() : '';
       if (Date.now() - lastPresenceAt > 9000 && Date.now() - lastTypingAt > 8000) {
         lastPresenceAt = Date.now();
-        sendPresence(false);
+        if (!result.presenceUpdated) sendPresence(false);
       }
       const signature = JSON.stringify([result.messages,result.seen,result.delivered]);
       if (signature !== messageSignature) {
@@ -870,6 +977,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
           const row = document.createElement('div');
           row.className = message.from === context.actorId ? 'mine' : 'theirs';
           row.dataset.messageId = message.id;
+          row.classList.toggle('staff-new-message',!before && previousNumber != null && message.number > previousNumber);
           row.tabIndex = 0;
           row.textContent = (message.sender === 'You' ? '' : message.sender + ': ') + message.body;
           if (message.sticker) {
@@ -974,6 +1082,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     const selected = peer;
     const submit = form.querySelector('button:not([type])');
     submit.disabled = true;
+    playSound('send');
     const messageId = crypto.randomUUID();
     stagingMessage = {peer:selected,body:body||file?.name||'Attachment',messageId};
     renderPending(context.outbox);
@@ -1003,7 +1112,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       return context && !panel.hidden && peer && (!lockEnabled(context,peer) || unlocked === peer) ? {context,peer,name:roster.find(item=>item.id===peer)?.name || personName.textContent} : null;
     },
     request: (scope,step,payload) => request(scope.context,'staffChatCall',{...payload,peer:scope.peer,step}),
-    report,previewCall
+    report,previewCall, onIncoming: () => playSound('call')
   });
   window.addEventListener('online', () => {void flushOutbox();void refresh(true);});
   window.addEventListener('offline', () => void refresh());

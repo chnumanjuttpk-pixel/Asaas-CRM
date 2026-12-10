@@ -1,4 +1,4 @@
-export function attachStaffCalls(container, {getScope, request, report, previewCall = false}) {
+export function attachStaffCalls(container, {getScope, request, report, previewCall = false, onIncoming}) {
   const controls = document.createElement('div');
   controls.className = 'staff-call-controls';
   const invitationStatus = document.createElement('small');
@@ -238,10 +238,12 @@ export function attachStaffCalls(container, {getScope, request, report, previewC
     const active = call;
     try {
       if (!active) {
+        const previousInvite = invitation?.id;
         invitation = await request(scope,'status',{});
         if (!sameScope(scope)) invitation = undefined;
         invitationStatus.textContent = invitation?.participants.length ? 'Incoming call' : '';
         if (invitation && !invitation.participants.length) invitation = undefined;
+        if (invitation && invitation.id !== previousInvite) onIncoming?.();
         return;
       }
       const state = await request(scope,'poll',{callId:active.id});
