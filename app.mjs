@@ -611,11 +611,17 @@ function dashboardCommissions() {
 const karachiDate = new Intl.DateTimeFormat('en-PK',{timeZone:'Asia/Karachi',weekday:'long',day:'numeric',month:'short'});
 const karachiTime = new Intl.DateTimeFormat('en-PK',{timeZone:'Asia/Karachi',hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true});
 const karachiHour = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Karachi',hour:'numeric',hourCycle:'h23'});
-function dashboardClock(now = new Date()) {
-  const hour = Number(karachiHour.format(now));
+function displayName() {
+  const custom = workspace?.displayNames?.[actor?.id];
+  if (custom) return custom;
   const email = actor?.email?.toLowerCase() || '';
   const member = active('staff').find(row => row.values.email?.toLowerCase() === email);
-  const name = member?.values.name || actor?.name || email.split('@')[0] || '';
+  return member?.values.name || actor?.name || email.split('@')[0] || '';
+}
+
+function dashboardClock(now = new Date()) {
+  const hour = Number(karachiHour.format(now));
+  const name = displayName();
   const prefix = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   return {date:karachiDate.format(now),time:karachiTime.format(now),greeting:name ? prefix+', '+name : prefix};
 }
@@ -1515,10 +1521,28 @@ function staffCodeDialog(email,result) {
   };
 }
 
-async function issueStaffCode(email) {
+const staffPinField = () => input('code','Set a 6-digit staff code','','password',
+  'required minlength="6" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="new-password"');
+
+function validateStaffPin(code) {
+  if (!/^\d{6}$/.test(code)) throw new Error('Enter exactly six digits');
+  if (/^(\d)\1{5}$/.test(code) || ['123456','654321','012345','543210'].includes(code)) {
+    throw new Error('Choose a less predictable staff code');
+  }
+}
+
+async function issueStaffCode(email,code) {
   const companyId=workspace.companyId;
-  const result=await api('issueStaffLoginCode',{email,companyId});
-  if (workspace?.companyId===companyId) staffCodeDialog(email,result);
+  validateStaffPin(code);
+  const result=await api('issueStaffLoginCode',{email,companyId,code});
+  return workspace?.companyId===companyId ? result : null;
+}
+
+function staffPinForm(email) {
+  formPanel('Set staff sign-in code','Choose a six-digit code. It can be used once and expires in 24 hours.',
+    '<p class="wide">'+html(email)+'</p>'+staffPinField(),
+    ({code})=>issueStaffCode(email,code),
+    {label:'Save staff code',afterSave:result=>{if(result) staffCodeDialog(email,result);}});
 }
 
 async function staffLogin(id) {
@@ -1534,14 +1558,20 @@ async function staffLogin(id) {
     html(existing.disabled?'Access disabled. Manage it in Workspace users.':'Workspace access is active as '+existing.role+'.')+
     '</p>'+roleAccessField(existing.role,existing.disabled)+
     (!existing.disabled && !['Owner','Client','Dealer'].includes(existing.role) && (existing.role!=='Admin'||actor.role==='Owner') ?
-      button('Generate staff code','issueStaffCode:'+encodeURIComponent(email),true) : '')+button('Workspace users','membersList'));
-  formPanel('Set up staff login','Enable the staff account and generate a one-time code you can give to the staff member.',
+      button('Set 6-digit staff code','issueStaffCode:'+encodeURIComponent(email),true) : '')+button('Workspace users','membersList'));
+  formPanel('Set up staff login','Enable the staff account and choose the six-digit code you will give the staff member.',
     '<p class="wide">'+html(email)+'</p>'+select('role','Staff role',['Sales Agent','Manager','Accountant','Viewer'],'Sales Agent')+
-    roleAccessField('Sales Agent'),async ({role})=>{
+    staffPinField()+roleAccessField('Sales Agent'),async ({role,code})=>{
+      validateStaffPin(code);
       const current=await api('members',{companyId});
       if(current.some(user=>user.email===email)) throw new Error('Access already exists. Open Workspace users to manage it.');
       await api('changeMember',{email,role,companyId,createOnly:true});
-    },{label:'Enable staff login',afterSave:()=>{void issueStaffCode(email).catch(error=>toast('Staff access enabled. Reopen Staff login to generate a code. '+errorText(error)));}});
+      try {return await issueStaffCode(email,code);}
+      catch (error) {return {issueError:errorText(error)};}
+    },{label:'Enable staff login',afterSave:result=>{
+      if (result?.code) staffCodeDialog(email,result);
+      else if (result?.issueError) toast('Access enabled. Reopen Staff login to set the code. '+result.issueError);
+    }});
 }
 
 function memberForm(email='',role='Sales Agent',disabled='no') {
@@ -1631,7 +1661,7 @@ async function phoneNotifications() {
 async function action(raw) {
   if (raw === 'staffChat') return navigation('staffChat');
   const [verb,first,second,third]=raw.split(':');
-  if (verb==='issueStaffCode') return issueStaffCode(decodeURIComponent(first));
+  if (verb==='issueStaffCode') return staffPinForm(decodeURIComponent(first));
   if (verb==='companyCommission') {
     navigation('company');
     one('#commission-controls')?.scrollIntoView({block:'nearest'});
@@ -1672,12 +1702,16 @@ async function action(raw) {
     return toast('Device unlock removed');
   }
   if (verb==='myProfile') return showDialog('My profile','<div class="profile-photo-menu"><span class="avatar">'+
-    profileAvatar()+'</span><span>'+html(actor.email||actor.role)+'</span></div><div class="dialog-actions">'+
+    profileAvatar()+'</span><span>'+html(displayName())+'<br><small>'+html(actor.email||actor.role)+'</small></span></div><div class="dialog-actions">'+
+    button('Change display name','editDisplayName')+
     button(profilePhoto()?'Change photo':'Add photo','editProfilePhoto',true)+
     (profilePhoto()?button('Remove photo','removeProfilePhoto'):'')+
     (deviceUnlockEnabled?button('Remove device unlock','removeDeviceUnlock'):
       canUseDeviceUnlock()?button('Set up fingerprint / device unlock','setupDeviceUnlock'):'')+
     button('Lock workspace','lock')+button('Sign out','logout')+'</div>');
+  if (verb==='editDisplayName') return formPanel('Change display name','This name appears in your dashboard greeting and Staff Chat.',
+    input('name','Display name',displayName(),'text','required maxlength="60" autocomplete="name"'),
+    async ({name})=>{await command({type:'displayName',name});});
   if (verb==='editProfilePhoto') return formPanel('Profile photo','Choose a photo for this device.',
     input('photo','Profile photo','','file','accept="image/jpeg,image/png,image/webp" required'),
     async ({photo})=>{
@@ -2105,7 +2139,7 @@ function authView(mode,message='') {
     setup:input('pin','Create a device PIN','','password','required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password"')+
       input('confirm','Confirm PIN','','password','required inputmode="numeric" autocomplete="new-password"'),
     signin:input('email','Email address',authEmail,'email','required autocomplete="email"')+
-      (staffCodeMode?input('staffCode','Staff sign-in code','','password','required maxlength="12" pattern="[A-Fa-f0-9]{12}" autocomplete="one-time-code"'):passwordMode?input('password','Password','','password','required minlength="12" autocomplete="current-password"'):emailRequested?input('code','Email code','','text','required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"'):''),
+      (staffCodeMode?input('staffCode','Staff sign-in code','','password','required maxlength="12" pattern="([0-9]{6}|[A-Fa-f0-9]{12})" autocomplete="one-time-code"'):passwordMode?input('password','Password','','password','required minlength="12" autocomplete="current-password"'):emailRequested?input('code','Email code','','text','required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"'):''),
     choose:select('company','Company',workspaceChoices.map(row=>[row.id,row.name+' · '+row.role]),'','Create a new workspace')+
       input('name','New company name','','text','maxlength="100"'),
   };
@@ -2114,7 +2148,7 @@ function authView(mode,message='') {
   const titles={resetPassword:'Reset your password',unlock:'Welcome back',setup:'Secure this device',signin:'Sign in to your workspace',choose:'Open a workspace'};
   const details={resetPassword:'Email verified. Choose a new password of at least 12 characters.',unlock:'Use your device PIN to open your workspace, even offline.',
     setup:'Your PIN protects the local copy of your workspace on this device.',
-    signin:staffCodeMode?'Enter the code given to you by your workspace owner.':(resetPasswordMode?'Request a code to reset your password. ':'')+'Use an email code'+(GOOGLE_CLIENT_ID?' or sign in with Google.':'.'),
+    signin:staffCodeMode?'Enter the six-digit code given to you by your workspace owner.':(resetPasswordMode?'Request a code to reset your password. ':'')+'Use an email code'+(GOOGLE_CLIENT_ID?' or sign in with Google.':'.'),
     choose:'Select an existing company or enter a name to create one.'};
   const biometric=mode==='unlock'&&deviceUnlockEnabled&&canUseDeviceUnlock();
   const unlockDetails=mode==='unlock'&&!biometric?
@@ -2514,7 +2548,7 @@ setInterval(()=>{
     lockQueued=false;
     scheduleLock();return;
   }
-  if (!resumeRequested && (++syncTick%4===0 || saved.queue.length)) void sync();
+  if (!resumeRequested && (++syncTick%(route==='staffChat'?12:4)===0 || saved.queue.length)) void sync();
 },1000);
 if ('serviceWorker' in navigator) {
   const hadController=Boolean(navigator.serviceWorker.controller);

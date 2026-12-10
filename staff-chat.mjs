@@ -68,13 +68,18 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   const renderPending = items => {
     const context = getContext();
     if (context && lockEnabled(context,peer) && unlocked !== peer) {pending.replaceChildren();return;}
-    pending.replaceChildren(...items.filter(item => item.peer === peer).map(item => {
+    const pendingItems = stagingMessage && !items.some(item=>item.messageId===stagingMessage.messageId) ?
+      [...items,stagingMessage] : items;
+    const queued = pendingItems.filter(item => item.peer === peer && !confirmedSends.has(item.messageId));
+    const sent = [...confirmedSends.values()].filter(item => item.peer === peer);
+    pending.replaceChildren(...[...sent,...queued].map(item => {
       const row = document.createElement('div');
-      row.textContent = (item.body || item.sticker || item.attachment?.name || 'Attachment') + ' · Pending';
+      row.textContent = (item.body || item.sticker || item.attachment?.name || 'Attachment') +
+        (confirmedSends.has(item.messageId) ? ' · Sent' : ' · Pending');
       return row;
     }));
   };
-  retry.onclick = () => void refresh();
+  retry.onclick = () => {void flushOutbox();void refresh(true);};
   const input = form.querySelector('input');
   const fileInput = form.querySelector('[data-chat-file]');
   panel.querySelector('[data-chat-attach]').onclick = () => fileInput.click();
@@ -98,6 +103,9 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   let roster = [];
   let running = false;
   let messageSignature = '';
+  let rosterLoaded = false;
+  const confirmedSends = new Map();
+  let stagingMessage;
   let lastRead = 0;
   let lastDelivered = 0;
   let refreshQueued = false;
@@ -365,6 +373,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         const group = await request(context,'staffChatGroup',{name:name.value,members});
         if (matchContext()?.scope !== context.scope) return;
         dialog.close();
+        rosterLoaded = false;
         openPerson(group.id);
       } catch (error) {dialog.close();report(error);}
     })]);
@@ -421,6 +430,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         await request(context,'staffChatPreferences',{peer:target,theme:theme.value,depth:depth.value,pinPosition:pin.value,favourite:favourite.firstChild.checked});
         if (matchContext()?.scope !== context.scope) return;
         dialog.close();
+        rosterLoaded = false;
         void refresh();
       } catch (error) {dialog.close();report(error);}
     })]);
@@ -553,7 +563,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         dialog.close();
         selectedIds.clear();
         updateSelection();
-        void refresh();
+        void flushOutbox();
       } catch (error) {dialog.close();report(error);}
     })));
   };
@@ -577,7 +587,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         await updateOutbox(context,items => [...items,item]);
         if (matchContext()?.scope !== context.scope) return;
         dialog.close();
-        void refresh();
+        void flushOutbox();
       } catch (error) {dialog.close();report(error);}
     })));
   };
@@ -619,6 +629,9 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     if (next !== scope) {
       close();
       roster = [];
+      rosterLoaded = false;
+      confirmedSends.clear();
+      stagingMessage = undefined;
       search.value = '';
       people.replaceChildren();
       bubbles.replaceChildren();
@@ -710,28 +723,28 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
 
   search.oninput = () => refreshRoster(roster,true);
 
-  async function refresh() {
+  let sending = false;
+  let sendError = '';
+  let lastRosterAt = 0;
+
+  async function flushOutbox() {
     const context = matchContext();
-    if (!context) return;
-    if (running) {refreshQueued = true; return;}
-    renderPending(context.outbox);
-    if (!navigator.onLine) {
-      status.textContent = 'Offline. Queued messages send when you reconnect.';
-      return;
-    }
-    running = true;
-    retry.hidden = true;
+    if (!context || sending || !navigator.onLine || !context.outbox.length) return;
+    sending = true;
     const same = () => matchContext()?.scope === context.scope;
+    sendError = '';
     try {
-      let sendError = '';
-      let sentCount = 0;
-      for (const message of context.outbox.slice(0, 8)) {
+      for (const message of context.outbox.slice(0,8)) {
+        if (!same()) return;
         status.textContent = 'Sending…';
         try {
-          await request(context, 'staffChatSend', message);
+          await request(context,'staffChatSend',message);
           if (!same()) return;
-          await updateOutbox(context, items => items.filter(item => item.messageId !== message.messageId));
-          sentCount++;
+          confirmedSends.set(message.messageId,message);
+          if (confirmedSends.size > 100) confirmedSends.delete(confirmedSends.keys().next().value);
+          renderPending(matchContext().outbox);
+          status.textContent = 'Message sent.';
+          await updateOutbox(context,items => items.filter(item => item.messageId !== message.messageId));
         } catch (error) {
           if (!same()) return;
           sendError ||= error.message;
@@ -740,11 +753,33 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       }
       if (!same()) return;
       renderPending(matchContext().outbox);
-      const next = await request(context, 'staffChatList');
-      if (!same()) return;
-      refreshRoster(next);
-      status.textContent = sendError ? 'Message still pending. ' + sendError : sentCount ? 'Message sent.' : '';
-      retry.hidden = !sendError;
+      if (sendError) {status.textContent = 'Message still pending. ' + sendError;retry.hidden = false;}
+      else retry.hidden = true;
+    } finally {
+      sending = false;
+      if (same()) void refresh();
+    }
+  }
+
+  async function refresh(forceRoster=false) {
+    const context = matchContext();
+    if (!context) return;
+    if (running) {refreshQueued = true;return;}
+    renderPending(context.outbox);
+    if (!navigator.onLine) {
+      status.textContent = 'Offline. Queued messages send when you reconnect.';
+      return;
+    }
+    running = true;
+    const same = () => matchContext()?.scope === context.scope;
+    try {
+      if (forceRoster || !rosterLoaded || Date.now()-lastRosterAt >= (panel.hidden ? 7000 : 12000)) {
+        const next = await request(context,'staffChatList');
+        if (!same()) return;
+        rosterLoaded = true;
+        lastRosterAt = Date.now();
+        refreshRoster(next);
+      }
       const selected = peer;
       if (panel.hidden || !selected || (lockEnabled(context,selected) && unlocked !== selected)) return;
       const revision = lockRevision;
@@ -755,6 +790,8 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       older.hidden = !olderBefore;
       latestButton.hidden = !before;
       visibleMessages = result.messages;
+      for (const item of visibleMessages) confirmedSends.delete(item.id);
+      renderPending(matchContext().outbox);
       profile = result.profile || {};
       messages.style.backgroundImage = result.wallpaper ? 'url("' + result.wallpaper + '")' : '';
       const availability = result.presence || [];
@@ -876,20 +913,28 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     const selected = peer;
     const submit = form.querySelector('button:not([type])');
     submit.disabled = true;
+    const messageId = crypto.randomUUID();
+    stagingMessage = {peer:selected,body:body||file?.name||'Attachment',messageId};
+    renderPending(context.outbox);
     try {
       if (file && file.size > 500000) throw new Error('Attachment limit is 500 KB.');
       const attachment = file ? await readFile(file) : undefined;
-      const item = {peer:selected,body,messageId:crypto.randomUUID(),attachment};
+      const item = {peer:selected,body,messageId,attachment};
       await updateOutbox(context, items => [...items, item]);
       if (matchContext()?.scope !== context.scope) return;
       if (selected === peer && input.value.trim() === body) input.value = '';
       if (selected === peer && fileInput.files[0] === file) fileInput.value = '';
       renderPending(matchContext().outbox);
       status.textContent = navigator.onLine ? 'Queued for sending.' : 'Saved on this device. Waiting for internet.';
-      void refresh();
+      void flushOutbox();
     } catch (error) {
       if (matchContext()?.scope === context.scope) status.textContent = error.message;
-    } finally {submit.disabled = false;}
+    } finally {
+      if (stagingMessage?.messageId === messageId) stagingMessage = undefined;
+      const current = matchContext();
+      if (current?.scope === context.scope) renderPending(current.outbox);
+      submit.disabled = false;
+    }
   };
   const calls = attachStaffCalls(panel.querySelector('.staff-chat-conversation'), {
     getScope: () => {
@@ -899,10 +944,10 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     request: (scope,step,payload) => request(scope.context,'staffChatCall',{...payload,peer:scope.peer,step}),
     report
   });
-  window.addEventListener('online', () => void refresh());
+  window.addEventListener('online', () => {void flushOutbox();void refresh(true);});
   window.addEventListener('offline', () => void refresh());
   document.addEventListener('visibilitychange', () => {if (!document.hidden) void refresh();});
-  window.setInterval(() => {if (!document.hidden) void refresh();}, 5000);
+  window.setInterval(() => {if (!document.hidden) {void flushOutbox();void refresh();}}, 5000);
   return {
     mountPage(container) {
       if (!container || !matchContext()) return;

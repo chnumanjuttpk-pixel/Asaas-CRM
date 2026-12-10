@@ -28,6 +28,8 @@ export function attachStaffCalls(container, {getScope, request, report}) {
   let invitation;
   let connecting = false;
   let polling = false;
+  let nextIdleCheck = 0;
+  let lastScope;
 
   const sameScope = scope => {
     const active = getScope();
@@ -79,11 +81,13 @@ export function attachStaffCalls(container, {getScope, request, report}) {
     }
     connecting = true;
     paint();
+    status.textContent = type === 'video' ? 'Waiting for camera and mic access…' : 'Waiting for mic access…';
     let stream;
     let state;
     try {
       stream = await navigator.mediaDevices.getUserMedia({audio:true,video:type === 'video'});
       if (!sameScope(scope)) return;
+      status.textContent = 'Connecting call…';
       state = await request(scope,mode ? 'start' : 'join',mode ? {mode} : {callId:inviteId});
       if (!sameScope(scope)) return;
       call = {id:state.id,scope,stream,iceServers:state.iceServers,connections:new Map(),seen:new Set()};
@@ -91,9 +95,13 @@ export function attachStaffCalls(container, {getScope, request, report}) {
       mute.textContent = 'Mute';
       if (type === 'video') showStream(stream,true);
       status.textContent = 'Waiting for staff to join…';
-      void poll();
     } catch (error) {
-      if (sameScope(scope)) report(error);
+      if (sameScope(scope)) {
+        const message = error.name === 'NotAllowedError' ? 'Allow mic and camera access in your browser to start the call.' :
+          error.name === 'NotFoundError' ? 'No mic or camera is available on this device.' : error.message;
+        status.textContent = message;
+        report(new Error(message));
+      }
     } finally {
       if (call?.stream !== stream) {
         for (const track of stream?.getTracks() || []) track.stop();
@@ -101,6 +109,7 @@ export function attachStaffCalls(container, {getScope, request, report}) {
       }
       connecting = false;
       paint();
+      if (call) void poll();
     }
   }
 
@@ -116,7 +125,11 @@ export function attachStaffCalls(container, {getScope, request, report}) {
     connection.onconnectionstatechange = () => {
       if (call !== active) return;
       if (connection.connectionState === 'connected') status.textContent = 'Connected';
-      if (connection.connectionState === 'failed') status.textContent = 'Connection failed. Leave and rejoin to retry.';
+      if (connection.connectionState === 'failed') {
+        const relay = active.iceServers.some(server=>[server.urls].flat().some(url=>/^turns?:/.test(url)));
+        status.textContent = relay ? 'Connection failed. Leave and rejoin to retry.' :
+          'Direct call could not connect on this network. Configure a TURN relay for calls across networks.';
+      }
     };
     return state;
   }
@@ -147,6 +160,12 @@ export function attachStaffCalls(container, {getScope, request, report}) {
   async function poll() {
     const scope = getScope();
     if (!scope || polling || connecting) return;
+    const scopeKey = scope.context.scope + ':' + scope.peer;
+    if (!call && lastScope === scopeKey && Date.now() < nextIdleCheck) return;
+    if (!call) {
+      lastScope = scopeKey;
+      nextIdleCheck = Date.now() + 10000;
+    }
     polling = true;
     const active = call;
     try {
@@ -215,7 +234,7 @@ export function attachStaffCalls(container, {getScope, request, report}) {
     }
   }
 
-  window.setInterval(() => {if (!document.hidden || call) void poll();},4000);
+  window.setInterval(() => {if (!document.hidden || call) void poll();},2500);
   window.addEventListener('pagehide',() => {if (call) disconnect();});
   paint();
   return {reset:disconnect,paint};
