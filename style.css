@@ -923,3 +923,20 @@ body{background:radial-gradient(ellipse at 88% 5%,var(--page-glow,transparent),t
 .role-access-groups li{display:flex;justify-content:space-between;gap:5px;padding:3px 0;font-size:.75rem}
 .role-access-groups b{white-space:nowrap;color:var(--muted)}
 .role-access-groups [data-access=yes]{color:var(--brand)}
+
+.staff-chat-panel,.staff-chat-bubbles {position:fixed;z-index:7;right:12px}
+.staff-chat-panel {bottom:max(76px,env(safe-area-inset-bottom));width:min(380px,calc(100vw - 24px));border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:18px;padding:12px;box-shadow:0 15px 44px #17122c45}
+.staff-chat-panel:not([hidden]) {animation:staff-chat-enter .19s ease-out}
+@keyframes staff-chat-enter {from {opacity:0;transform:translateY(8px) scale(.98)}}
+@media (prefers-reduced-motion:reduce) {.staff-chat-panel:not([hidden]) {animation:none}}
+.staff-chat-panel header,.staff-chat-panel form:not([hidden]) {display:flex;align-items:center;justify-content:space-between;gap:6px}
+.staff-chat-panel button,.staff-chat-bubbles button {background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:7px 10px}
+.staff-chat-panel form button,.staff-chat-bubbles button {background:var(--brand);color:white}
+.staff-chat-people {display:flex;gap:6px;overflow:auto;padding:6px 0}
+.staff-chat-people button {white-space:nowrap}
+.staff-chat-messages {display:flex;flex-direction:column;gap:6px;max-height:min(38dvh,350px);overflow:auto;padding:6px 0}
+.staff-chat-messages div {align-self:flex-start;max-width:90%;background:var(--bg);border-radius:12px;padding:6px 9px;white-space:pre-wrap;overflow-wrap:anywhere}
+.staff-chat-messages .mine {align-self:flex-end;background:color-mix(in srgb,var(--brand) 16%,var(--surface))}
+.staff-chat-messages small {display:block;text-align:end;font-size:.68rem}
+.staff-chat-bubbles {bottom:max(16px,env(safe-area-inset-bottom));display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100vw - 24px)}
+@media(max-width:680px) {.staff-chat-bubbles {bottom:65px}.staff-chat-panel {bottom:112px}}

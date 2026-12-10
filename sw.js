@@ -1,5 +1,5 @@
-const CACHE = 'crm-shell-v26-asaas';
-const SHELL = ['./','./index.html','./style.css','./config.mjs','./app.mjs','./vault.mjs',
+const CACHE = 'crm-shell-v27-asaas-staff-chat';
+const SHELL = ['./','./index.html','./style.css','./config.mjs','./app.mjs','./vault.mjs','./staff-chat.mjs',
   './pdf.mjs','./documents-vendor.mjs','./spreadsheets-vendor.mjs','./scan-vendor.mjs','./core/workspace.mjs','./core/sales.mjs','./core/ledger.mjs','./core/sync.mjs',
   './manifest.webmanifest','./mark.svg','./icon-192.png','./icon-512.png'];
 const urls = new Map(SHELL.map(path=>{

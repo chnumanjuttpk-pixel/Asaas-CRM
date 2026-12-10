@@ -1,3 +1,4 @@
+import {attachStaffChat} from './staff-chat.mjs';
 import {API_URL,GOOGLE_CLIENT_ID} from './config.mjs';
 import {applyCommand,bookingBalance,modules,permitted,planAllows,scheduleBalances,stages} from './core/workspace.mjs';
 import {trialBalance} from './core/ledger.mjs';
@@ -414,7 +415,38 @@ function groupTabs() {
     '<button class="'+(route===id?'active':'')+'" data-go="'+id+'">'+html(title(id))+'</button>').join('')+'</nav>';
 }
 
+function canOpenStaffChat() {
+  return Boolean(actor && !saved?.revoked && actor.chatEnabled !== false &&
+    ['Owner','Admin','Manager','Accountant','Sales Agent','Viewer'].includes(actor.role));
+}
+
+const staffChat = attachStaffChat({
+  getContext: () => !resumeRequested && key && workspace && session?.token && canOpenStaffChat() ? {
+    scope: [versionCounter, workspace.companyId, actor.id, session.token].join(':'),
+    version: versionCounter, actorId: actor.id, companyId: workspace.companyId,
+    token: session.token, outbox: saved.staffChatOutbox ?? []
+  } : null,
+  request: (context, action, payload) => api(action, {...payload,companyId:context.companyId},context.token),
+  updateOutbox: (context, update) => {
+    const operation = pendingSave.then(async () => {
+      while (writing && context.version === versionCounter) await new Promise(resolve => setTimeout(resolve,20));
+      if (context.version !== versionCounter || !key || !canOpenStaffChat() ||
+          actor.id !== context.actorId || workspace.companyId !== context.companyId ||
+          session?.token !== context.token) throw new Error('Open the original workspace to send this message.');
+      writing = true;
+      try {
+        const outbox = update(saved.staffChatOutbox ?? []);
+        if (outbox.length > 100) throw new Error('The chat queue is full. Reconnect to send queued messages.');
+        await commit({...saved,staffChatOutbox:outbox});
+      } finally {writing = false;}
+    });
+    pendingSave = operation.catch(() => {});
+    return operation;
+  }
+});
+
 function render({preserve=false}={}) {
+  staffChat.reset();
   if (!workspace || !actor) return;
   if (!available(route)) route=saved?.revoked?'health':'dashboard';
   document.title=appName;
@@ -428,6 +460,7 @@ function render({preserve=false}={}) {
     (workspace.settings.logoVisible!==false&&smallImage(workspace.settings.logo,'Company logo')?'<span class="header-logo">'+smallImage(workspace.settings.logo,'Company logo')+'</span>':'')+
     '<button class="search-launch" data-go="search">'+svg('search')+'<span>Search workspace</span><kbd>Ctrl K</kbd></button></div>'+
     '<div class="top-actions"><button class="icon-btn install-launch" title="Install app" aria-label="Install app" data-go="install">'+svg('plus')+'</button><button class="sync-pill" data-go="sync">Synced</button>'+
+    (canOpenStaffChat()?'<button class="icon-btn" title="Staff Chat" aria-label="Staff Chat" data-go="staffChat">💬</button>':'')+
     '<button class="icon-btn" title="Notifications" data-go="notifications">'+svg('bell')+'</button>'+
     '<button class="avatar" title="My profile" aria-label="My profile" data-go="myProfile">'+profileAvatar()+'</button></div></header>'+
     mobileDock()+'<main id="main" tabindex="-1"><div id="notice"></div>'+
@@ -618,7 +651,7 @@ function dashboard() {
       button('Open today’s list','followupFilter:Today')+'</div>':
       available('payments')?'<div class="overview-balance"><span>Collections</span><strong>'+html(amount(stats.collections))+'</strong></div>':'')+
     '</section><div class="overview-tools"><div class="intro-actions">'+quick.filter(([, ,section])=>available(section)&&permitted(actor,section,'add')).map(([label,go,,glyph])=>
-      '<button class="quick-tile" data-go="'+go+'">'+svg(glyph)+'<span>'+label+'</span></button>').join('')+'</div>'+
+      '<button class="quick-tile" data-go="'+go+'">'+svg(glyph)+'<span>'+label+'</span></button>').join('')+(canOpenStaffChat()?'<button class="quick-tile" data-go="staffChat"><span>💬 Staff Chat</span></button>':'')+'</div>'+
     '<details class="overview-dates"'+(dashboardFrom||dashboardTo?' open':'')+'><summary>'+svg('calendar')+' Date range'+
     '<small>'+html(dashboardFrom||dashboardTo ? [dashboardFrom,dashboardTo].filter(Boolean).join(' – ') : 'All dates')+'</small></summary>'+
     '<form id="dashboard-filter" class="dashboard-filter">'+input('from','From date',dashboardFrom,'date')+input('to','To date',dashboardTo,'date')+
@@ -1545,6 +1578,7 @@ async function phoneNotifications() {
 }
 
 async function action(raw) {
+  if (raw === 'staffChat') return staffChat.open();
   const [verb,first,second,third]=raw.split(':');
   if (verb==='companyCommission') {
     navigation('company');
@@ -2010,6 +2044,7 @@ async function action(raw) {
 }
 
 function authView(mode,message='') {
+  staffChat.reset();
   themeApply({});
   const inputs={
     resetPassword:input('password','New password','','password','required minlength="12" autocomplete="new-password"'),
