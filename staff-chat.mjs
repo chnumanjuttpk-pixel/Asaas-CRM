@@ -61,7 +61,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     <div class="staff-chat-conversation">
       <div class="staff-thread-top"><button type="button" data-chat-back aria-label="Back to conversations">←</button>
         <div class="staff-thread-identity"><button type="button" data-chat-person>Select a staff member</button><small data-chat-presence></small></div>
-        <div class="staff-thread-tools"><button type="button" data-chat-settings hidden>Settings</button><button type="button" data-chat-gallery hidden>Media</button></div>
+        <div class="staff-thread-tools"><button type="button" data-chat-gallery hidden>Media</button></div>
       </div>
       <div data-chat-locked hidden></div>
       <div class="staff-chat-selection" hidden><strong data-chat-count></strong><button type="button" data-chat-all>Select all</button><button type="button" data-chat-forward>Forward</button><button type="button" data-chat-delete>Delete</button><button type="button" data-chat-cancel>Cancel</button></div>
@@ -70,7 +70,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       <div class="staff-chat-pending" aria-label="Queued messages"></div>
       <div class="staff-chat-send-status"><small role="status"></small><button type="button" data-chat-retry hidden>Retry</button></div>
       <form hidden><input aria-label="Message" placeholder="Write a message" maxlength="4000">
-        <button type="button" data-chat-attach aria-label="Attach photo or video">＋</button><input type="file" data-chat-file accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" hidden>
+        <button type="button" data-chat-attach aria-label="Attach photo or video">＋</button><button type="button" data-chat-drive aria-label="Share large file from Google Drive" title="Share large file from Google Drive">Drive</button><input type="file" data-chat-file accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" hidden>
         <button type="button" data-chat-emoji aria-label="Add emoji">☺</button><button type="button" data-chat-sticker aria-label="Send sticker">★</button><button>Send</button></form>
     </div>`;
   const bubbles = document.createElement('div');
@@ -131,6 +131,10 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     void refresh();
   };
   const messages = panel.querySelector('.staff-chat-messages');
+  window.addEventListener('pointerdown',event => {
+    if (event.target.closest?.('.staff-chat-reactions')) return;
+    for (const menu of messages.querySelectorAll('.staff-chat-reactions:not([hidden])')) menu.hidden = true;
+  });
   const status = panel.querySelector('[role=status]');
   const retry = panel.querySelector('[data-chat-retry]');
   const pending = panel.querySelector('.staff-chat-pending');
@@ -146,19 +150,87 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     pending.replaceChildren(...[...sent,...queued].map(item => {
       const row = document.createElement('div');
       row.textContent = (item.body || item.sticker || item.attachment?.name || 'Attachment') +
-        (confirmedSends.has(item.messageId) ? ' · Sent' : ' · Pending');
+        (confirmedSends.has(item.messageId) ? ' · Sent' : item.failed ? ' · Failed' : ' · Pending');
+      if (item.failed && !confirmedSends.has(item.messageId)) {
+        const update = async change => {
+          try {
+            await updateOutbox(context,list => list.flatMap(entry =>
+              entry.messageId === item.messageId ? change(entry) : [entry]));
+            if (matchContext()?.scope !== context.scope) return;
+            renderPending(matchContext().outbox);
+            void flushOutbox();
+          } catch (error) {report(error);}
+        };
+        const reason = document.createElement('small');
+        reason.textContent = item.failed;
+        row.append(reason,button('Retry',() => update(entry => [{...entry,failed:undefined}])),
+          button('Remove',() => update(() => [])));
+        if (item.body) row.append(button('Edit',() => {
+          const field = document.createElement('textarea');
+          field.value = item.body;
+          field.maxLength = 4000;
+          field.setAttribute('aria-label','Edit failed message');
+          prompt('Edit failed message',[field,button('Send again',() => {
+            if (!field.value.trim()) return;
+            void update(entry => [{...entry,body:field.value.trim(),failed:undefined}]);
+            dialog.close();
+          })]);
+          field.focus();
+        }));
+      }
       return row;
     }));
   };
   retry.onclick = () => {void flushOutbox();void refresh(true);};
   const input = form.querySelector('input');
+  function driveMediaLink(value) {
+    try {
+      const url = new URL(value.trim());
+      if (url.origin !== 'https://drive.google.com' || url.username || url.password) return null;
+      const isFile = /^\/file\/d\/[\w-]+(?:\/view)?\/?$/.test(url.pathname);
+      const isOpen = url.pathname === '/open' && /^[\w-]+$/.test(url.searchParams.get('id') || '');
+      return isFile || isOpen ? url.href : null;
+    } catch {return null;}
+  }
+
+  panel.querySelector('[data-chat-drive]').onclick = () => {
+    const context = matchContext();
+    const target = peer;
+    if (!context || !target) return;
+    const help = document.createElement('p');
+    help.textContent = 'Upload your file in Google Drive, give the recipient Viewer access, then paste the file link.';
+    const upload = document.createElement('a');
+    upload.textContent = 'Open Google Drive';
+    upload.href = 'https://drive.google.com/drive/my-drive';
+    upload.target = '_blank';
+    upload.rel = 'noopener';
+    const field = document.createElement('input');
+    field.type = 'url';
+    field.setAttribute('aria-label','Google Drive file link');
+    const error = document.createElement('small');
+    const send = button('Send Drive file',async () => {
+      const body = driveMediaLink(field.value);
+      if (!body) {error.textContent = 'Paste a Google Drive file link.';return;}
+      if (matchContext()?.scope !== context.scope || target !== peer) return;
+      send.disabled = true;
+      try {
+        await updateOutbox(context,items => [...items,{peer:target,body,messageId:crypto.randomUUID()}]);
+        if (matchContext()?.scope !== context.scope) return;
+        if (error.isConnected) dialog.close();
+        playSound('send');
+        renderPending(matchContext().outbox);
+        void flushOutbox();
+      } catch (issue) {error.textContent = issue.message;send.disabled = false;}
+    });
+    prompt('Share large media',[help,upload,field,error,send]);
+  };
   const fileInput = form.querySelector('[data-chat-file]');
   panel.querySelector('[data-chat-attach]').onclick = () => fileInput.click();
   fileInput.onchange = () => {
     const file = fileInput.files[0];
     if (file?.size > 500000) {
       fileInput.value = '';
-      status.textContent = 'Attachment limit is 500 KB.';
+      status.textContent = 'Direct attachment limit is 500 KB. Use Drive for large photos or videos.';
       return;
     }
     if (file) status.textContent = 'Attached: ' + file.name;
@@ -186,8 +258,19 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   const dialog = document.createElement('dialog');
   dialog.className = 'staff-chat-dialog';
   document.body.append(dialog);
+  const isBackdrop = event => {
+    const bounds = dialog.getBoundingClientRect();
+    return event.target === dialog && (event.clientX < bounds.left || event.clientX >= bounds.right ||
+      event.clientY < bounds.top || event.clientY >= bounds.bottom);
+  };
+  let startedOutside = false;
+  dialog.addEventListener('pointerdown',event => {startedOutside = isBackdrop(event);});
+  dialog.addEventListener('click',event => {
+    if (startedOutside && isBackdrop(event)) dialog.close();
+    startedOutside = false;
+  });
+
   const selection = panel.querySelector('.staff-chat-selection');
-  const settingsButton = panel.querySelector('[data-chat-settings]');
   const galleryButton = panel.querySelector('[data-chat-gallery]');
   const button = (label, handler) => {
     const node = document.createElement('button');
@@ -399,7 +482,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       image.style.maxWidth = key === 'cover' ? '100%' : '96px';
       items.push(image);
     }
-    items.push(button('Shared media',() => galleryButton.click()));
+    items.push(button('Shared media',() => galleryButton.click()),button('Chat preferences',openConversationSettings));
     prompt(personName.textContent,items);
   };
 
@@ -458,10 +541,16 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       listStaff();
     } catch (error) {if (loading.isConnected) loading.textContent = error.message;}
   };
+  let typingTimer;
   input.addEventListener('input',() => {
+    clearTimeout(typingTimer);
     if (!input.value.trim() || Date.now() - lastTypingAt < 2500) return;
-    lastTypingAt = Date.now();
-    sendPresence(true);
+    const target = peer;
+    typingTimer = setTimeout(() => {
+      if (sending || peer !== target || !input.value.trim()) return;
+      lastTypingAt = Date.now();
+      sendPresence(true);
+    },500);
   });
 
   panel.querySelector('[data-chat-group]').onclick = () => {
@@ -499,7 +588,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     panel.dataset.theme = settings?.theme || 'Default';
     panel.dataset.chatDepth = settings?.depth || 'depth';
   }
-  settingsButton.onclick = () => {
+  function openConversationSettings() {
     const context = matchContext();
     const target = peer;
     if (!context || !target) return;
@@ -553,7 +642,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         void refresh();
       } catch (error) {dialog.close();report(error);}
     })]);
-  };
+  }
   galleryButton.onclick = async () => {
     const context = matchContext();
     const target = peer;
@@ -573,14 +662,10 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     const filters = document.createElement('div');
     filters.className = 'staff-gallery-filters';
     const grid = document.createElement('div');
-    const thumbs = new Map();
-    let filterRevision = 0;
     const filterButtons = [];
     const renderGallery = filter => {
-      const revision = ++filterRevision;
       grid.replaceChildren();
       const days = new Map();
-      const entries = [];
       for (const message of files) {
         const video = message.attachment.mime.startsWith('video/');
         if (filter === 'photos' && video || filter === 'videos' && !video) continue;
@@ -596,27 +681,9 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         const tile = button(message.attachment.name,() => openMedia(context,target,message));
         tile.className = 'staff-gallery-tile';
         if (video) tile.prepend('▶ ');
-        else entries.push({message,tile});
         days.get(day).append(tile);
       }
       if (!days.size) grid.textContent = 'No shared media for this filter.';
-      void (async () => {
-        for (const {message,tile} of entries.slice(0,24)) {
-          if (revision !== filterRevision || !dialog.open || !tile.isConnected || target !== peer) return;
-          try {
-            if (!thumbs.has(message.id)) {
-              const data = await request(context,'staffChatMedia',{peer:target,messageId:message.id});
-              thumbs.set(message.id,data.data);
-            }
-            if (revision !== filterRevision || matchContext()?.scope !== context.scope || !tile.isConnected) return;
-            const image = document.createElement('img');
-            image.alt = '';
-            image.loading = 'lazy';
-            image.src = thumbs.get(message.id);
-            tile.prepend(image);
-          } catch { /* The tile stays usable if an image preview cannot be fetched. */ }
-        }
-      })();
       for (const control of filterButtons) control.setAttribute('aria-pressed',String(control.dataset.filter === filter));
     };
     for (const [key,label] of [['all','All'],['photos','Photos'],['videos','Videos']]) {
@@ -630,20 +697,27 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   };
 
   async function openMedia(context,target,message) {
+    const loading = document.createElement('p');
+    loading.textContent = 'Opening attachment…';
+    prompt(message.attachment.name,[loading]);
     try {
       const result = await request(context,'staffChatMedia',{peer:target,messageId:message.id});
-      if (matchContext()?.scope !== context.scope || target !== peer) return;
+      if (matchContext()?.scope !== context.scope || target !== peer || !dialog.open || !loading.isConnected) return;
       const media = document.createElement(message.attachment.mime.startsWith('video/') ? 'video' : 'img');
       media.src = result.data;
-      media.style.maxWidth = '100%';
-      if (media.tagName === 'VIDEO') media.controls = true;
-      else media.alt = message.attachment.name;
-      prompt(message.attachment.name,[media]);
+      media.className = 'staff-media-original';
+      if (media.tagName === 'VIDEO') {
+        media.controls = true;
+        media.playsInline = true;
+      } else media.alt = message.attachment.name;
+      const download = document.createElement('a');
+      download.className = 'staff-media-download';
+      download.href = result.data;
+      download.download = message.attachment.name;
+      download.textContent = '↓ Download';
+      prompt(message.attachment.name,[media,download]);
     } catch (error) {
-      if (matchContext()?.scope === context.scope) {
-        if (dialog.open) dialog.close();
-        report(error);
-      }
+      if (loading.isConnected) loading.textContent = error.message;
     }
   }
 
@@ -734,7 +808,6 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     selectedIds.clear();
     visibleMessages = [];
     updateSelection();
-    settingsButton.hidden = true;
     galleryButton.hidden = true;
     lockPanel.hidden = true;
     personName.disabled = false;
@@ -799,7 +872,6 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     personName.textContent = roster.find(person => person.id === id)?.name || 'Staff member';
     const locked = lockEnabled(context,id) && unlocked !== id;
     form.hidden = locked;
-    settingsButton.hidden = locked;
     galleryButton.hidden = locked;
     personName.disabled = locked;
     lockPanel.hidden = !locked;
@@ -878,12 +950,15 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
 
   async function flushOutbox() {
     const context = matchContext();
-    if (!context || sending || !navigator.onLine || !context.outbox.length) return;
+    const queued = context?.outbox.filter(item => !item.failed);
+    if (!context || sending || !navigator.onLine || !queued.length) return;
     sending = true;
     const same = () => matchContext()?.scope === context.scope;
     sendError = '';
+    const sent = new Set();
+    const failures = new Map();
     try {
-      for (const message of context.outbox.slice(0,8)) {
+      for (const message of queued.slice(0,8)) {
         if (!same()) return;
         status.textContent = 'Sending…';
         try {
@@ -893,21 +968,38 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
           if (confirmedSends.size > 100) confirmedSends.delete(confirmedSends.keys().next().value);
           renderPending(matchContext().outbox);
           status.textContent = 'Message sent.';
-          await updateOutbox(context,items => items.filter(item => item.messageId !== message.messageId));
+          sent.add(message.messageId);
         } catch (error) {
           if (!same()) return;
-          sendError ||= error.message;
-          if (!/Conversation is unavailable|storage limit/.test(error.message)) break;
+          if (/Conversation is unavailable|storage limit|^Enter a message or add an attachment|^Upload a |^Attachments must|^This message ID belongs|^Too many pending attachments/i.test(error.message)) {
+            failures.set(message.messageId,error.message);
+            continue;
+          }
+          sendError = error.message;
+          break;
         }
       }
       if (!same()) return;
+      if (sent.size || failures.size) {
+        try {
+          await updateOutbox(context,items => items.filter(item => !sent.has(item.messageId)).map(item =>
+            failures.has(item.messageId) ? {...item,failed:failures.get(item.messageId)} : item));
+        } catch (error) {
+          sendError ||= error.message;
+        }
+        if (!same()) return;
+      }
       renderPending(matchContext().outbox);
       if (sendError) {nextOutboxRetry = Date.now() + 5000;status.textContent = 'Message still pending. ' + sendError;retry.hidden = false;}
-      else {retry.hidden = true;nextOutboxRetry = 0;}
+      else {
+        retry.hidden = true;
+        nextOutboxRetry = 0;
+        if (failures.size) status.textContent = 'Some messages failed. Edit, retry or remove them below.';
+      }
     } finally {
       sending = false;
       if (same()) {
-        if (!sendError && matchContext().outbox.length) void flushOutbox();
+        if (!sendError && matchContext().outbox.some(item => !item.failed)) void flushOutbox();
         else void refresh();
       }
     }
@@ -969,7 +1061,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       if (signature !== messageSignature) {
         const previousScroll = messages.scrollTop;
         const stickToBottom = !messageSignature || messages.scrollHeight - previousScroll - messages.clientHeight < 24;
-        const openPickers = new Set([...messages.querySelectorAll('details[open]')].map(node =>
+        const openPickers = new Set([...messages.querySelectorAll('.staff-chat-reactions:not([hidden])')].map(node =>
           node.closest('[data-message-id]')?.dataset.messageId));
         messageSignature = signature;
         let previousDay = '';
@@ -979,29 +1071,42 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
           row.dataset.messageId = message.id;
           row.classList.toggle('staff-new-message',!before && previousNumber != null && message.number > previousNumber);
           row.tabIndex = 0;
-          row.textContent = (message.sender === 'You' ? '' : message.sender + ': ') + message.body;
+          const fileLink = driveMediaLink(message.body || '');
+          row.textContent = (message.sender === 'You' ? '' : message.sender + ': ') + (fileLink ? '' : message.body);
+          if (fileLink) {
+            const link = document.createElement('a');
+            link.href = fileLink;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = 'Open shared Drive file ↗';
+            row.append(link);
+          }
           if (message.sticker) {
             const sticker = document.createElement('span');
             sticker.className = 'staff-chat-sticker';
             sticker.textContent = message.sticker;
             row.append(sticker);
           }
+          const showActions = () => {
+            for (const open of messages.querySelectorAll('.staff-chat-reactions:not([hidden])')) open.hidden = true;
+            reactions.hidden = false;
+          };
           let press;
           let point;
           const stopPress = () => {clearTimeout(press);};
           row.addEventListener('pointerdown',event => {
-            if (event.pointerType !== 'touch' || event.target.closest('button,summary')) return;
+            if (event.button !== 0 || event.target.closest('button,a')) return;
             point = {x:event.clientX,y:event.clientY};
-            press = setTimeout(() => selectMessage(message.id),450);
+            press = setTimeout(showActions,450);
           });
           row.addEventListener('pointermove',event => {
             if (point && Math.hypot(point.x-event.clientX,point.y-event.clientY)>10) stopPress();
           });
           for (const type of ['pointerup','pointercancel','pointerleave']) row.addEventListener(type,stopPress);
-          row.addEventListener('contextmenu',event => {event.preventDefault();stopPress();selectMessage(message.id);});
+          row.addEventListener('contextmenu',event => {event.preventDefault();stopPress();showActions();});
           row.addEventListener('keydown',event => {
             if (event.target === row && (event.key === 'Enter' || event.key === ' ')) {
-              event.preventDefault();selectMessage(message.id);
+              event.preventDefault();showActions();reactions.querySelector('button')?.focus();
             }
           });
           if (message.attachment) row.append(button(message.attachment.name,
@@ -1012,6 +1117,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
             (message.from === context.actorId ? (result.seen >= message.number ? ' · ✓✓ Seen' : result.delivered >= message.number ? ' · ✓✓ Delivered' : ' · ✓ Sent') : '');
           const reactions = document.createElement('span');
           reactions.className = 'staff-chat-reactions';
+          reactions.hidden = !openPickers.has(message.id);
           for (const emoji of ['👍','❤️','😂','🎉','😮']) {
             const control = document.createElement('button');
             control.type = 'button';
@@ -1023,19 +1129,24 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
               if (!same() || selected !== peer) return;
               try {
                 await request(context,'staffChatReact',{peer:selected,messageId:message.id,emoji:mine ? '' : emoji});
-                void refresh();
+                reactions.hidden = true;
+                void refresh(true);
               } catch (error) {
                 if (same()) status.textContent = error.message;
               }
             };
             reactions.append(control);
           }
-          const picker = document.createElement('details');
-          picker.open = openPickers.has(message.id);
-          const label = document.createElement('summary');
-          label.textContent = 'React';
-          picker.append(label,reactions);
-          row.append(time,picker);
+          reactions.append(button('Select',() => {selectMessage(message.id);reactions.hidden = true;}),
+            button('Close',() => {reactions.hidden = true;row.focus();}));
+          if (message.body) reactions.append(button('Copy text',async () => {
+            try {
+              await navigator.clipboard.writeText(message.body);
+              reactions.hidden = true;
+              status.textContent = 'Message copied.';
+            } catch (error) {report(error);}
+          }));
+          row.append(time,reactions);
           const day = dayFormat.format(sentAt);
           if (day === previousDay) return [row];
           previousDay = day;
@@ -1079,6 +1190,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     const body = input.value.trim();
     const file = fileInput.files[0];
     if (!context || !peer || (lockEnabled(context,peer) && unlocked !== peer) || (!body && !file)) return;
+    clearTimeout(typingTimer);
     const selected = peer;
     const submit = form.querySelector('button:not([type])');
     submit.disabled = true;

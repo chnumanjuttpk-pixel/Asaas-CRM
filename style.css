@@ -1062,3 +1062,7 @@ body{background:radial-gradient(ellipse at 88% 5%,var(--page-glow,transparent),t
 @media(prefers-reduced-motion:no-preference){
   :root[data-motion=On] .staff-chat-dialog[open]{animation:crm-dialog-in .24s cubic-bezier(.2,.8,.25,1) both}
 }
+
+.staff-chat-reactions[hidden]{display:none}
+.staff-media-original{display:block;width:auto;max-width:100%;height:auto;max-height:68dvh;object-fit:contain;margin:0 auto}
+.staff-media-download{display:inline-flex;align-items:center;padding:.65rem .9rem;margin-block:.65rem;color:var(--ink);border:1px solid var(--line);border-radius:.55rem}

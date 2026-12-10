@@ -971,6 +971,18 @@ function showDialog(name,body) {
   modal.showModal();
   return true;
 }
+  const isBackdrop = event => {
+    const bounds = modal.getBoundingClientRect();
+    return event.target === modal && (event.clientX < bounds.left || event.clientX >= bounds.right ||
+      event.clientY < bounds.top || event.clientY >= bounds.bottom);
+  };
+  let startedOutside = false;
+  modal.addEventListener('pointerdown',event => {startedOutside = isBackdrop(event);});
+  modal.addEventListener('click',event => {
+    if (startedOutside && isBackdrop(event)) closeDialog();
+    startedOutside = false;
+  });
+
 function closeDialog(force=false) {
   if (!modal.open) return true;
   if (dialogDirty && !force && !confirm('Discard unsaved changes?')) return false;
@@ -2499,12 +2511,6 @@ document.addEventListener('drop',event=>{
   if (!column) return;
   event.preventDefault();
   void moveStage(event.dataTransfer.getData('text/plain'),column.dataset.stage).catch(error=>toast(errorText(error)));
-});
-modal.addEventListener('click',event=>{
-  if (event.target===modal&&modal.classList.contains('nav-sheet')) {
-    const bounds=modal.getBoundingClientRect();
-    if(event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom) closeDialog();
-  }
 });
 modal.addEventListener('cancel',event=>{if (dialogDirty) {event.preventDefault();closeDialog();}});
 window.addEventListener('popstate',()=>{
