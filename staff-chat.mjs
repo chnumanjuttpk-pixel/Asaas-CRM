@@ -49,11 +49,11 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   panel.innerHTML = `<header><strong>Quick chat</strong><button type="button" data-chat-close aria-label="Close chat">×</button></header>
     <div class="staff-chat-directory">
       <div class="staff-inbox-title"><strong>Inbox</strong><button type="button" data-chat-group>New group</button></div>
-      <input type="search" aria-label="Find staff" placeholder="Search conversations">
+      <input type="search" aria-label="Find staff" placeholder="Search by name or @username">
       <div class="staff-inbox-filters" aria-label="Filter conversations">
         <button type="button" data-inbox-filter="all" aria-pressed="true">All</button>
         <button type="button" data-inbox-filter="unread" aria-pressed="false">Unread</button>
-        <button type="button" data-inbox-filter="group" aria-pressed="false">Groups</button>
+        <button type="button" data-inbox-filter="group" aria-pressed="false">Groups</button><button type="button" data-inbox-filter="requests" aria-pressed="false">Requests</button>
       </div>
       <div class="staff-chat-people"></div>
       <div class="staff-inbox-tools"><button type="button" data-chat-history hidden>Staff Chat History</button><button type="button" data-chat-alerts>Phone notifications</button><button type="button" data-chat-sounds>Sounds</button><button type="button" data-chat-my-art>My profile</button></div>
@@ -469,7 +469,31 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   panel.querySelector('[data-chat-my-art]').onclick = () => {
     const context = matchContext();
     if (!context) return;
-    prompt('My chat profile',[artField('Profile photo','photo',context),artField('Cover photo','cover',context)]);
+    const field = document.createElement('input');
+    field.setAttribute('aria-label','Chat username');
+    field.placeholder = '@username';
+    field.maxLength = 25;
+    field.autocomplete = 'off';
+    const error = document.createElement('small');
+    const save = button('Save username',async () => {
+      save.disabled = true;
+      try {
+        const result = await request(context,'staffChatList',{contactAction:'saveUsername',username:field.value});
+        if (matchContext()?.scope === context.scope && field.isConnected) {
+          field.value = '@' + result.username;
+          error.textContent = 'Username saved.';
+        }
+      } catch (issue) {error.textContent = issue.message;}
+      finally {save.disabled = false;}
+    });
+    save.disabled = true;
+    prompt('My chat profile',[field,save,error,artField('Profile photo','photo',context),artField('Cover photo','cover',context)]);
+    request(context,'staffChatList',{contactAction:'myUsername'}).then(result => {
+      if (!field.isConnected) return;
+      if (typeof result?.username !== 'string') throw new Error('Deploy the updated StaffChat.gs first.');
+      field.value = result.username ? '@' + result.username : '';
+      save.disabled = false;
+    }).catch(issue => {if (field.isConnected) error.textContent = issue.message;});
   };
   personName.onclick = () => {
     if (!matchContext() || !peer) return;
@@ -561,7 +585,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     name.setAttribute('aria-label','Group name');
     name.maxLength = 80;
     name.required = true;
-    const choices = roster.filter(item => item.kind === 'person').map(item => {
+    const choices = roster.filter(item => item.kind === 'person' && (!item.contactStatus || item.contactStatus === 'accepted')).map(item => {
       const label = document.createElement('label');
       const box = document.createElement('input');
       box.type = 'checkbox';
@@ -845,9 +869,47 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     return current;
   }
 
+  function showContactRequest(context,person) {
+    const detail = document.createElement('p');
+    const error = document.createElement('small');
+    const actions = {
+      new:[['Send chat request','sendRequest']],
+      incoming:[['Accept','acceptRequest'],['Decline','declineRequest']],
+      outgoing:[],
+      declined:[]
+    };
+    detail.textContent = {
+      new:'You can start chatting after this person accepts.',
+      incoming:'This person sent you a chat request.',
+      outgoing:'Waiting for this person to accept.',
+      declined:'This chat request is closed.'
+    }[person.contactStatus];
+    const controls = actions[person.contactStatus].map(([title,contactAction]) => button(title,async () => {
+      controls.forEach(control => {control.disabled = true;});
+      try {
+        const result = await request(context,'staffChatList',{contactAction,peer:person.id});
+        if (matchContext()?.scope !== context.scope) return;
+        person.contactStatus = result.status;
+        refreshRoster(roster,true);
+        if (dialog.open && detail.isConnected) {
+          dialog.close();
+          if (result.status === 'accepted') openPerson(person.id);
+        }
+        void refresh(true);
+      } catch (issue) {error.textContent = issue.message;}
+      finally {controls.forEach(control => {control.disabled = false;});}
+    }));
+    prompt(person.username ? '@' + person.username : person.name,[detail,...controls,error]);
+  }
+
   function openPerson(id) {
     const context = matchContext();
     if (!context) return;
+    const person = roster.find(item => item.id === id);
+    if (person?.contactStatus && person.contactStatus !== 'accepted') {
+      showContactRequest(context,person);
+      return;
+    }
     panel.hidden = false;
     panel.dataset.conversation = 'open';
     if (peer !== id) {
@@ -906,8 +968,11 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     applyConversationSettings();
     const query = search.value.trim().toLowerCase();
     const context = getContext();
-    const filtered = roster.filter(person => person.name.toLowerCase().includes(query) &&
-      (inboxFilter === 'all' || (inboxFilter === 'unread' ? person.unread > 0 : person.kind === 'group')));
+    const filtered = roster.filter(person => (person.name.toLowerCase().includes(query) ||
+      (person.username && person.username.includes(query.replace(/^@/,'')))) &&
+      (inboxFilter === 'all' || (inboxFilter === 'unread' && person.unread > 0) ||
+       (inboxFilter === 'group' && person.kind === 'group') ||
+       (inboxFilter === 'requests' && ['incoming','outgoing'].includes(person.contactStatus))));
     for (const [container, entries] of [[people, filtered], [bubbles, roster.filter(person => person.unread).slice(0, 4)]]) {
       container.replaceChildren(...entries.map(person => {
         const button = document.createElement('button');
@@ -922,7 +987,9 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
           details.className = 'staff-inbox-row';
           const description = document.createElement('small');
           const isLocked = context && lockEnabled(context,person.id) && unlocked !== person.id;
-          description.textContent = isLocked ? 'Locked conversation' : person.latest ?
+          const requestLabel = {incoming:'Incoming request',outgoing:'Request pending',declined:'Request closed',new:'Send a chat request'}[person.contactStatus];
+          description.textContent = requestLabel ? [person.username ? '@' + person.username : '',requestLabel].filter(Boolean).join(' · ') :
+            isLocked ? 'Locked conversation' : person.latest ?
             (person.latest.mine ? 'You: ' : '') + person.latest.text : 'Start a conversation';
           details.append(caption,description);
           const activity = document.createElement('time');
@@ -971,7 +1038,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
           sent.add(message.messageId);
         } catch (error) {
           if (!same()) return;
-          if (/Conversation is unavailable|storage limit|^Enter a message or add an attachment|^Upload a |^Attachments must|^This message ID belongs|^Too many pending attachments/i.test(error.message)) {
+          if (/Conversation is unavailable|must accept your chat request first|storage limit|^Enter a message or add an attachment|^Upload a |^Attachments must|^This message ID belongs|^Too many pending attachments/i.test(error.message)) {
             failures.set(message.messageId,error.message);
             continue;
           }
