@@ -424,9 +424,19 @@ function canOpenStaffChat(user=actor) {
 const staffChat = attachStaffChat({
   getContext: () => !resumeRequested && key && workspace && session?.token && canOpenStaffChat() ? {
     scope: [versionCounter, workspace.companyId, actor.id, session.token].join(':'),
-    version: versionCounter, actorId: actor.id, companyId: workspace.companyId,
-    token: session.token, outbox: saved.staffChatOutbox ?? []
+    version: versionCounter, actorId: actor.id, owner: actor.role === 'Owner', companyId: workspace.companyId,
+    token: session.token, biometric: canUseDeviceUnlock(), outbox: saved.staffChatOutbox ?? []
   } : null,
+  openNotifications: phoneNotifications,
+  verifyDevice: async (context, pin) => {
+    const vault = await getVault();
+    if (!vault) throw new Error('Set up the CRM device PIN first.');
+    if (pin === undefined && !vault.biometric) throw new Error('Set up device unlock in CRM Settings first.');
+    const verified = pin === undefined ? await unlockWithDevice(vault) : await unlock(pin,vault);
+    if (context.version !== versionCounter || !key ||
+        verified.data.actor?.id !== context.actorId || verified.data.base?.companyId !== context.companyId ||
+        vault.generation !== generation) throw new Error('Open the original workspace to unlock this chat.');
+  },
   request: (context, action, payload) => api(action, {...payload,companyId:context.companyId},context.token),
   updateOutbox: (context, update) => {
     const operation = pendingSave.then(async () => {
@@ -456,7 +466,7 @@ function render({preserve=false}={}) {
   themeApply(theme);
   const nav=['Default','Bottom Tab Bar','Floating Dock','Left Sidebar','Icon Rail','Top Tabs','Hamburger Drawer','Command Palette'].includes(theme.nav) ? theme.nav : 'Default';
   const navClass = nav.toLowerCase().replaceAll(' ','-');
-  staffChat.detachPage();
+  staffChat.detachPage(route === 'staffChat');
   app.innerHTML='<div class="shell nav-'+navClass+'">'+sidebar(theme)+'<div class="workarea">'+
     '<header class="topbar"><div class="top-left"><button class="icon-btn menu-toggle" title="All sections" aria-label="All sections" data-go="allSections">'+svg('menu')+'</button>'+
     (workspace.settings.logoVisible!==false&&smallImage(workspace.settings.logo,'Company logo')?'<span class="header-logo">'+smallImage(workspace.settings.logo,'Company logo')+'</span>':'')+
@@ -1548,7 +1558,8 @@ async function moveStage(id,stage) {
 }
 
 async function phoneNotifications() {
-  if (actor.role!=='Owner') throw new Error('Phone notifications are available to workspace owners.');
+  const owner = actor.role === 'Owner';
+  if (!owner && !canOpenStaffChat()) throw new Error('Phone notifications are unavailable for this account.');
   if (!isSecureContext || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window))
     throw new Error('This browser cannot receive phone notifications. On iPhone, open Asaas from your Home Screen.');
   const registration=await navigator.serviceWorker.getRegistration();
@@ -1571,8 +1582,9 @@ async function phoneNotifications() {
   const {publicKey,preferences}=status;
   if (!workspace || workspace.companyId!==identity.companyId || saved?.deviceId!==identity.deviceId) return;
   formPanel('Phone notifications','Choose which alerts to receive on this phone.',
-    select('lead','New lead',[['yes','On'],['no','Off']],preferences?.lead===false?'no':'yes')+
-    select('followup','Follow-up due today',[['yes','On'],['no','Off']],preferences?.followup===false?'no':'yes')+
+    (owner ? select('lead','New lead',[['yes','On'],['no','Off']],preferences?.lead===false?'no':'yes')+
+    select('followup','Follow-up due today',[['yes','On'],['no','Off']],preferences?.followup===false?'no':'yes') : '')+
+    (canOpenStaffChat() ? select('chat','Staff Chat',[['yes','On'],['no','Off']],preferences?.chat?'yes':'no') : '')+
     (preferences?'<div class="wide">'+button('Send test notification','phonePushTest')+
       button('Disable on this phone','phonePushRemove')+'</div>':''),
     async data=>{
@@ -1589,7 +1601,7 @@ async function phoneNotifications() {
         }
       }
       subscription??=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
-      await api('phonePushSave',{...identity,subscription:subscription.toJSON(),lead:data.lead==='yes',followup:data.followup==='yes'},token);
+      await api('phonePushSave',{...identity,subscription:subscription.toJSON(),lead:data.lead==='yes',followup:data.followup==='yes',chat:data.chat==='yes'},token);
     },{label:'Save phone notifications',afterSave:()=>toast('Phone notifications saved')});
 }
 
@@ -1934,7 +1946,7 @@ async function action(raw) {
   if (verb==='search') return searchDialog();
   if (verb==='calendar') return calendarDialog();
   if (verb==='notifications') return showDialog('Notifications',
-    (actor.role==='Owner'?button('Phone notifications','phoneNotifications',true):'')+alertsTable(upcoming(true)));
+    ((actor.role==='Owner'||canOpenStaffChat())?button('Phone notifications','phoneNotifications',true):'')+alertsTable(upcoming(true)));
   if (verb==='phoneNotifications') return phoneNotifications();
   if (verb==='phoneDisplayTest') {
     if (!('Notification' in window)) throw new Error('This browser cannot display notifications.');
