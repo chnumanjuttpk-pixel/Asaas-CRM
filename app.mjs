@@ -32,10 +32,10 @@ const groups = {
   dashboard:['Dashboard',[]],crm:['CRM',['leads','clients','dealers']],
   inventory:['Inventory',['inventory','documents']],sales:['Sales',['booking','payments','commissions','approvals']],
   finance:['Finance',['finance','expenses','vouchers','accounts','budgets','reportViews','audit']],
-  work:['Work',['followups','tasks','staff','attendance','payroll','templates']],
+  work:['Work',['followups','tasks','staff','staffChat','attendance','payroll','templates']],
   settings:['Settings',['design','company','members','alerts','billing','health','connections','tickets']]
 };
-const labels = {finance:'Reports',design:'Design Center',company:'Company',health:'Health & backup',connections:'Lead connections',platform:'Platform admin'};
+const labels = {staffChat:'Staff Chat',finance:'Reports',design:'Design Center',company:'Company',health:'Health & backup',connections:'Lead connections',platform:'Platform admin'};
 const title = id => labels[id] ?? modules[id]?.name ?? 'Dashboard';
 const statuses = ['Available','On Hold','Booked','Sold'];
 const options = {
@@ -120,6 +120,7 @@ function availableFor(id,subject) {
   if (['suppliers','stock','purchases'].includes(id)) return false;
   if (saved?.revoked) return id==='health';
   if (id === 'dashboard' || ['design','health'].includes(id)) return true;
+  if (id === 'staffChat') return canOpenStaffChat(subject);
   if (id === 'connections') return ['Owner','Admin'].includes(subject?.role);
   if (id === 'platform') return session?.superAdmin === true;
   if (!planAllows(workspace?.subscription?.plan,id)) return false;
@@ -415,9 +416,9 @@ function groupTabs() {
     '<button class="'+(route===id?'active':'')+'" data-go="'+id+'">'+html(title(id))+'</button>').join('')+'</nav>';
 }
 
-function canOpenStaffChat() {
-  return Boolean(actor && !saved?.revoked && actor.chatEnabled !== false &&
-    ['Owner','Admin','Manager','Accountant','Sales Agent','Viewer'].includes(actor.role));
+function canOpenStaffChat(user=actor) {
+  return Boolean(user && !saved?.revoked && user.chatEnabled !== false &&
+    ['Owner','Admin','Manager','Accountant','Sales Agent','Viewer'].includes(user.role));
 }
 
 const staffChat = attachStaffChat({
@@ -455,6 +456,7 @@ function render({preserve=false}={}) {
   themeApply(theme);
   const nav=['Default','Bottom Tab Bar','Floating Dock','Left Sidebar','Icon Rail','Top Tabs','Hamburger Drawer','Command Palette'].includes(theme.nav) ? theme.nav : 'Default';
   const navClass = nav.toLowerCase().replaceAll(' ','-');
+  staffChat.detachPage();
   app.innerHTML='<div class="shell nav-'+navClass+'">'+sidebar(theme)+'<div class="workarea">'+
     '<header class="topbar"><div class="top-left"><button class="icon-btn menu-toggle" title="All sections" aria-label="All sections" data-go="allSections">'+svg('menu')+'</button>'+
     (workspace.settings.logoVisible!==false&&smallImage(workspace.settings.logo,'Company logo')?'<span class="header-logo">'+smallImage(workspace.settings.logo,'Company logo')+'</span>':'')+
@@ -466,6 +468,7 @@ function render({preserve=false}={}) {
     mobileDock()+'<main id="main" tabindex="-1"><div id="notice"></div>'+
     (route === 'dashboard' ? '' : '<div class="crumb"><button data-go="back">'+svg('back')+' Back</button><span>Dashboard <span class="muted">/</span> '+html(title(route))+'</span></div>')+
     groupTabs()+page()+'</main></div></div>';
+  if (route === 'staffChat') staffChat.mountPage(one('#staff-chat-page'));
   if (!preserve) one('#main')?.classList.add('page-enter');
   statusView();
   if (preserve) window.scrollTo(0,y);
@@ -1315,6 +1318,7 @@ function page() {
   if (modules[route]?.fields) return collection(route);
   switch (route) {
     case 'dashboard': return dashboard();
+    case 'staffChat': return heading('Staff Chat','')+'<section id="staff-chat-page"></section>';
     case 'booking': return bookingsPage();
     case 'payments': return paymentsPage();
     case 'commissions': return commissionsPage();
@@ -1578,7 +1582,7 @@ async function phoneNotifications() {
 }
 
 async function action(raw) {
-  if (raw === 'staffChat') return staffChat.open();
+  if (raw === 'staffChat') return navigation('staffChat');
   const [verb,first,second,third]=raw.split(':');
   if (verb==='companyCommission') {
     navigation('company');

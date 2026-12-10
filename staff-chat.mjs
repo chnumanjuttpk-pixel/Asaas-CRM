@@ -4,13 +4,16 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
   panel.hidden = true;
   panel.setAttribute('aria-label', 'Staff Chat');
   panel.innerHTML = `<header><strong>Staff Chat</strong><button type="button" data-chat-close aria-label="Close chat">×</button></header>
-    <div class="staff-chat-people"></div><div class="staff-chat-messages" role="log"></div>
+    <div class="staff-chat-directory"><input type="search" aria-label="Find staff" placeholder="Find staff"><div class="staff-chat-people"></div></div>
+    <div class="staff-chat-conversation"><b data-chat-person>Select a staff member</b><div class="staff-chat-messages" role="log"></div>
     <form hidden><input aria-label="Message" placeholder="Write a message" required maxlength="4000"><button>Send</button></form>
-    <small role="status"></small>`;
+    <small role="status"></small></div>`;
   const bubbles = document.createElement('div');
   bubbles.className = 'staff-chat-bubbles';
   bubbles.setAttribute('aria-label', 'Unread staff chats');
   document.body.append(bubbles, panel);
+  const search = panel.querySelector('[type=search]');
+  const personName = panel.querySelector('[data-chat-person]');
   const people = panel.querySelector('.staff-chat-people');
   const messages = panel.querySelector('.staff-chat-messages');
   const status = panel.querySelector('[role=status]');
@@ -27,6 +30,7 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
   function close() {
     panel.hidden = true;
     peer = '';
+    personName.textContent = 'Select a staff member';
     form.hidden = true;
     input.value = '';
     lastRead = 0;
@@ -40,6 +44,7 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
     if (next !== scope) {
       close();
       roster = [];
+      search.value = '';
       people.replaceChildren();
       bubbles.replaceChildren();
       status.textContent = '';
@@ -58,26 +63,36 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
       messageSignature = '';
       messages.replaceChildren();
     }
+    personName.textContent = roster.find(person => person.id === id)?.name || 'Staff member';
     form.hidden = false;
     input.focus();
     void refresh();
   }
 
-  function refreshRoster(next) {
-    if (JSON.stringify(next) === JSON.stringify(roster) && people.childElementCount) return;
+  function refreshRoster(next, force = false) {
+    if (!force && JSON.stringify(next) === JSON.stringify(roster) && people.childElementCount) return;
     roster = next;
-    for (const [container, entries] of [[people, roster], [bubbles, roster.filter(person => person.unread).slice(0, 4)]]) {
-      const buttons = entries.map(person => {
+    const query = search.value.trim().toLowerCase();
+    const filtered = roster.filter(person => person.name.toLowerCase().includes(query));
+    for (const [container, entries] of [[people, filtered], [bubbles, roster.filter(person => person.unread).slice(0, 4)]]) {
+      container.replaceChildren(...entries.map(person => {
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = person.name + (person.unread ? ' · ' + person.unread : '');
-        button.onclick = () => openPerson(person.id);
+        const initials = document.createElement('span');
+        initials.className = 'staff-chat-initials';
+        initials.textContent = person.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
+        const caption = document.createElement('span');
+        caption.textContent = person.name + (person.unread ? ' · ' + person.unread : '');
+        button.append(initials, caption);
+        button.setAttribute('aria-pressed', String(peer === person.id));
+        button.onclick = () => {openPerson(person.id);refreshRoster(roster,true);};
         return button;
-      });
-      container.replaceChildren(...buttons);
+      }));
     }
-    if (!roster.length) people.textContent = 'No active staff accounts yet.';
+    if (!filtered.length) people.textContent = roster.length ? 'No staff match your search.' : 'No active staff accounts yet.';
   }
+
+  search.oninput = () => refreshRoster(roster,true);
 
   async function refresh() {
     const context = matchContext();
@@ -157,10 +172,18 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
   document.addEventListener('visibilitychange', () => {if (!document.hidden) void refresh();});
   window.setInterval(() => {if (!document.hidden) void refresh();}, 5000);
   return {
-    open() {
-      if (!matchContext()) return;
+    mountPage(container) {
+      if (!container || !matchContext()) return;
+      panel.classList.add('full-chat-page');
+      container.append(panel);
       panel.hidden = false;
       void refresh();
+    },
+    detachPage() {
+      if (!panel.classList.contains('full-chat-page')) return;
+      panel.classList.remove('full-chat-page');
+      panel.hidden = true;
+      document.body.append(panel);
     },
     reset() {matchContext();}
   };
