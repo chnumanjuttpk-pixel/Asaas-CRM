@@ -10,7 +10,17 @@ button{background:#2f4597;color:white;cursor:pointer}button:disabled{opacity:.55
 form,.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}.row input{flex:1}.friend{display:flex;align-items:center;gap:.7rem;padding:.6rem 0;border-bottom:1px solid #eef0f6}.friend strong{flex:1}
 .avatar{position:relative;flex:0 0 42px;height:42px;border-radius:50%;background:#dce4ff;display:grid;place-items:center;font-weight:700}.avatar img{width:100%;height:100%;border-radius:50%;object-fit:cover}.online::after{content:"";width:11px;height:11px;background:#16864b;border:2px solid white;border-radius:50%;position:absolute;right:-1px;bottom:0}
 #messages{max-height:50vh;overflow:auto;display:grid;gap:.4rem}.msg{padding:.6rem .8rem;border-radius:.75rem;background:#eef0f6;width:fit-content;max-width:85%;overflow-wrap:anywhere;white-space:pre-wrap}.mine{justify-self:end;background:#dce4ff}
-#error{color:#a22329;min-height:1.4em}
+#error{color:#a22329;margin:.35rem 0}#error:empty{display:none}
+.auth-card{background:#fff;border:1px solid #e1ddf9;border-radius:1.4rem;padding:1.25rem;box-shadow:0 10px 26px #30236818}
+.auth-card h2{text-align:center;font-size:1.25rem}.auth-card form{display:grid;gap:.65rem}.auth-card form input{width:100%}
+.auth-card button{background:#5141ad}.auth-card button:not(form button){background:white;color:#40308f;margin-top:.6rem;border-color:#b5aada}
+.auth-welcome{border-radius:1.4rem;padding:1.5rem;background:radial-gradient(circle at 12% 12%,#7a67ca 0 9%,transparent 9.3%),radial-gradient(circle at 96% 92%,#392b89 0 16%,transparent 16.3%),#5141a5}
+.welcome-panel{margin:0 auto;max-width:315px;text-align:center;padding:1.3rem;border-radius:1.35rem;background:#fff}
+.welcome-panel button{display:block;width:100%;margin-top:.6rem;border-radius:2rem;background:#5141ad}
+.welcome-panel .outline{background:white;color:#40308f;border-color:#b5aada}
+.chat-illustration{display:grid;align-content:center;gap:.42rem;width:70px;height:100px;border:3px solid #40308f;border-radius:15px;margin:.1rem auto 1rem;padding:.48rem;background:#f0ecff;rotate:-8deg}
+.chat-illustration span{height:12px;border-radius:7px;background:#a89be3}.chat-illustration span:nth-child(2){width:65%;margin-left:auto;background:#6653ba}.chat-illustration span:nth-child(3){width:75%}
+@media(max-width:430px){main{padding:.55rem}.auth-welcome{padding:.8rem}.auth-card{padding:.85rem}}
 </style><main><header><h1>Asaas Chat</h1><div id="identity"></div></header><p id="error" role="status"></p><div id="view"></div></main>
 `;
 
@@ -21,21 +31,80 @@ function el(tag,text){const x=document.createElement(tag);if(text)x.textContent=
 function button(text,run){const x=el('button',text);x.type='button';x.onclick=()=>act(x,run);return x;}
 function input(label,type='text'){const x=el('input');x.type=type;x.placeholder=label;x.setAttribute('aria-label',label);x.required=true;return x;}
 function box(title,...children){const x=el('section');x.append(el('h2',title),...children);view.replaceChildren(x);return x;}
+function authBox(title,...children){const card=box(title,...children);card.className='auth-card';return card;}
+function welcome(){
+  clearInterval(timer);generation++;selected='';onboarding=undefined;identity.replaceChildren();
+  status.textContent='';
+  const background=el('section'),card=el('div'),art=el('span');
+  background.className='auth-welcome';card.className='welcome-panel';
+  art.className='chat-illustration';art.setAttribute('aria-hidden','true');
+  art.append(el('span'),el('span'),el('span'));
+  const signup=button('Sign up',showRegister);signup.className='outline';
+  card.append(art,el('h2','Welcome to Asaas Chat'),button('Log in',login),signup);
+  background.append(card);view.replaceChildren(background);
+}
 function rpc(action,data={}){return request(action,{...data,token});}
 async function act(control,run){control.disabled=true;status.textContent='';try{await run();}catch(error){status.textContent=error.message;}finally{control.disabled=false;}}
 function form(fields,label,run){const x=el('form'),submit=el('button',label);x.append(...fields,submit);x.onsubmit=event=>{event.preventDefault();void act(submit,run);};return x;}
 function setToken(value){token=value;try{if(value)sessionStorage.setItem('asaas-world-chat-token',value);else sessionStorage.removeItem('asaas-world-chat-token');}catch{}}
-function login(){
-  clearInterval(timer);generation++;selected='';identity.replaceChildren();
-  const email=input('Gmail address','email');email.autocomplete='email';
-  box('Create an account or sign in',form([email],'Email me a code',async()=>{
-    const address=email.value;await rpc('requestCode',{email:address});
-    const pin=input('6-digit code');pin.inputMode='numeric';pin.autocomplete='one-time-code';pin.maxLength=6;
-    box('Enter your email code',form([pin],'Verify',async()=>{
-      const result=await rpc('verifyCode',{email:address,code:pin.value});
-      setToken(result.token);await home();
-    }),button('Change Gmail address',login));
+let onboarding;
+function passwordField(autocomplete){
+  const field=input('Password','password');
+  field.autocomplete=autocomplete;
+  field.minLength=12;
+  return field;
+}
+function codeForm(address,details){
+  const pin=input('6-digit email code');
+  pin.inputMode='numeric';
+  pin.autocomplete='one-time-code';
+  pin.maxLength=6;
+  pin.pattern='[0-9]{6}';
+  authBox('Verify your Gmail',el('p','Enter the code sent to '+address+'.'),form([pin],'Verify code',async()=>{
+    const result=await rpc('verifyCode',{email:address,code:pin.value});
+    if(disposed)return;
+    setToken(result.token);
+    onboarding=details;
+    if(result.existing) return passwordSetup();
+    await home();
+  }),button('Back to login',login));
+}
+function passwordSetup(){
+  const field=passwordField('new-password');
+  authBox('Set your chat password',el('p','Use at least 12 characters.'),form([field],'Save password and log in',async()=>{
+    await rpc('setChatPassword',{password:field.value});
+    await home();
   }));
+}
+function login(){
+  clearInterval(timer);generation++;selected='';onboarding=undefined;identity.replaceChildren();
+  const email=input('Gmail address','email');email.autocomplete='username';
+  const password=passwordField('current-password');
+  authBox('Log in to Asaas Chat',form([email,password],'Log in',async()=>{
+    const result=await rpc('signInPassword',{email:email.value,password:password.value});
+    if(disposed)return;
+    setToken(result.token);await home();
+  }),button('Create account',showRegister),button('Forgot or need a password?',showRecovery),button('Back',welcome));
+}
+function showRegister(){
+  const name=input('Full name');
+  name.autocomplete='name';name.maxLength=50;
+  const age=input('Age','number');age.min='1';age.max='120';age.step='1';
+  const gmail=input('Gmail address','email');gmail.autocomplete='email';
+  authBox('Create your Asaas Chat account',form([name,age,gmail],'Send verification code',async()=>{
+    const address=gmail.value.trim();
+    const details={name:name.value.trim(),age:Number(age.value)};
+    await rpc('requestCode',{email:address});
+    if(!disposed)codeForm(address,details);
+  }),button('Back to login',login));
+}
+function showRecovery(){
+  const email=input('Gmail address','email');email.autocomplete='email';
+  authBox('Verify your Gmail to set a password',form([email],'Email me a code',async()=>{
+    const address=email.value.trim();
+    await rpc('requestCode',{email:address});
+    if(!disposed)codeForm(address);
+  }),button('Back to login',login));
 }
 function avatar(person){
   const badge=el('span',person.photo?'':(person.name[0] || '?').toUpperCase());
@@ -52,10 +121,18 @@ async function home(){
   if(disposed)return;
   clearInterval(timer);selected='';const version=++generation;
   const state=await rpc('home');if(version!==generation)return;
-  identity.replaceChildren(button('Sign out',async()=>{await rpc('logout');setToken('');login();}));
+  identity.replaceChildren(button('Sign out',async()=>{await rpc('logout');setToken('');welcome();}));
   if(state.needsSetup){
-    const name=input('Display name'),username=input('Unique username');name.maxLength=50;username.maxLength=25;
-    box('Set up your profile',form([name,username],'Create account',async()=>{await rpc('setup',{name:name.value,username:username.value});await home();}));return;
+    const name=input('Full name'),age=input('Age','number'),username=input('Unique username'),password=passwordField('new-password');
+    name.maxLength=50;age.min='1';age.max='120';age.step='1';username.maxLength=25;
+    name.value=onboarding?.name || '';age.value=onboarding?.age || '';
+    const fields=onboarding ? [username,password] : [name,age,username,password];
+    authBox('Complete your account',el('p','Choose a unique username and a password with at least 12 characters.'),
+      form(fields,'Complete account',async()=>{
+        await rpc('setup',{name:name.value,age:Number(age.value),username:username.value,password:password.value});
+        onboarding=undefined;
+        await home();
+      }));return;
   }
   const query=input('Search exact @username');const result=el('div');const friends=el('div');
   const controls=form([query],'Search',async()=>{
@@ -132,7 +209,7 @@ async function openThread(person){
   if (token) void home().catch(error => {
     if (!disposed) {login();status.textContent = error.message;}
   });
-  else login();
+  else welcome();
   return {element:host,dispose};
 }
 

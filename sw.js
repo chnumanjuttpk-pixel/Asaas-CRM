@@ -1,4 +1,4 @@
-const CACHE = 'crm-shell-v50-asaas-chat-tab';
+const CACHE = 'crm-shell-v51-asaas-chat-password';
 const SHELL = ['./','./index.html','./style.css','./config.mjs','./app.mjs','./vault.mjs','./staff-chat.mjs','./world-chat.mjs','./staff-call.mjs','./movable-bubble.mjs',
   './pdf.mjs','./documents-vendor.mjs','./spreadsheets-vendor.mjs','./scan-vendor.mjs','./core/workspace.mjs','./core/sales.mjs','./core/ledger.mjs','./core/sync.mjs',
   './manifest.webmanifest','./mark.svg','./icon-192.png','./icon-512.png'];

@@ -459,8 +459,11 @@ const staffChat = attachStaffChat({
 
 const requestAsaasChat = (operation,payload) => api('worldChat',{operation,payload},null);
 let asaasChatPage;
+let asaasChatSigninPage;
 
 function render({preserve=false}={}) {
+  asaasChatSigninPage?.dispose();
+  asaasChatSigninPage = undefined;
   staffChat.reset();
   if (!workspace || !actor) return;
   if (!available(route)) route=saved?.revoked?'health':'dashboard';
@@ -2168,6 +2171,8 @@ async function action(raw) {
 }
 
 function authView(mode,message='') {
+  asaasChatSigninPage?.dispose();
+  asaasChatSigninPage = undefined;
   if (asaasChatPage) {
     asaasChatPage.dispose();
     asaasChatPage = undefined;
@@ -2197,7 +2202,7 @@ function authView(mode,message='') {
     details[mode];
   app.innerHTML='<main id="main" class="auth"><section class="auth-card"><div class="auth-brand"><div class="auth-lights" aria-hidden="true"></div>'+
     '<img alt="" src="'+appIcon+'"><div><b>'+appName+'</b></div><div class="auth-wave" aria-hidden="true"></div></div>'+
-    '<div class="auth-content"><h1>'+titles[mode]+'</h1><p>'+unlockDetails+'</p>'+
+    '<div class="auth-content">'+(mode==='signin'&&!resumeRequested?'<section id="asaas-chat-signin" aria-label="Asaas Chat"></section>':'')+'<h1>'+titles[mode]+'</h1><p>'+unlockDetails+'</p>'+
     '<form id="auth-form" data-mode="'+mode+'">'+
     (biometric?'<button class="secondary biometric-entry" type="button" data-go="deviceUnlock">'+svg('fingerprint')+
       ' Use fingerprint / device unlock</button><div class="auth-divider"><span>or use your CRM PIN</span></div>':'')+inputs[mode]+
@@ -2215,9 +2220,14 @@ function authView(mode,message='') {
     (mode==='signin'&&resumeRequested?'<button class="text-button" type="button" id="cancel-reconnect">Return to workspace</button>':'')+
     (mode==='signin'&&!emailRequested&&!staffCodeMode?'<button class="text-button" type="button" id="forgot-password">Forgot password?</button>':'')+
     '</form><div id="google-button"></div>'+
-    ((mode==='signin'||mode==='unlock')?'<button class="secondary" type="button" data-go="asaasChatSignin">Asaas Chat · Create account or sign in</button>':'')+
+    ((mode==='unlock')?'<button class="secondary" type="button" data-go="asaasChatSignin">Asaas Chat · Create account or sign in</button>':'')+
     (mode==='signin'&&!API_URL?'<p class="muted">Deployment setup is required before the first sign-in.</p>':'')+
     '</div></section></main>';
+  const chatSignin = one('#asaas-chat-signin');
+  if (chatSignin) {
+    asaasChatSigninPage = mountAsaasChat(requestAsaasChat);
+    chatSignin.append(asaasChatSigninPage.element);
+  }
   if (mode==='signin'&&GOOGLE_CLIENT_ID&&navigator.onLine) {
     const init=()=>{
       if (!window.google?.accounts?.id||!one('#google-button')) return;
