@@ -623,7 +623,7 @@ function dashboardClock(now = new Date()) {
   const hour = Number(karachiHour.format(now));
   const name = displayName();
   const prefix = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
-  return {date:karachiDate.format(now),time:karachiTime.format(now),greeting:name ? prefix+', '+name : prefix};
+  return {date:karachiDate.format(now),time:karachiTime.format(now),prefix,name};
 }
 
 function dashboard() {
@@ -674,11 +674,13 @@ function dashboard() {
   }
   const todayCount=layout==='emerald'&&available('followups')?active('followups')
     .filter(row=>followupTiming(row)==='Today').length:null;
-  const {date,time,greeting} = dashboardClock();
+  const {date,time,prefix,name} = dashboardClock();
   return '<div class="overview layout-'+layout+'"><section class="dashboard-intro"><div class="overview-heading"><div class="date-label">'+svg('calendar')+
     '<span data-dashboard-date>'+html(date)+'</span><time data-dashboard-clock>'+html(time)+'</time>'+
-    '</div><h1 data-dashboard-greeting>'+html(greeting)+'</h1><p>'+html(workspace.name)+'</p>'+
-    '<div class="intro-actions">'+button('Edit name','editDisplayName')+'</div></div>'+
+    '</div><h1><span data-dashboard-greeting>'+html(prefix+', ')+'</span>'+
+    '<button type="button" data-go="editDisplayName" data-dashboard-name title="Change display name" '+
+    'style="font:inherit;letter-spacing:inherit;color:inherit;background:transparent;border:0;padding:0;text-align:start;cursor:pointer;overflow-wrap:anywhere">'+
+    html(name||'Set your name')+'</button></h1><p>'+html(workspace.name)+'</p></div>'+
     (todayCount!==null?'<div class="overview-balance"><span>Today’s follow-ups</span><strong>'+todayCount+'</strong>'+
       button('Open today’s list','followupFilter:Today')+'</div>':
       available('payments')?'<div class="overview-balance"><span>Collections</span><strong>'+html(amount(stats.collections))+'</strong></div>':'')+
@@ -1323,7 +1325,7 @@ function alertsPage() {
     select('ownerFollowupDue','Due today email to Owner',[['no','Off'],['yes','On']],prefs.ownerFollowupDue?'yes':'no')+
     textarea('body','Installment email template',prefs.body||'Hello {client_name}, your installment of {amount} is due on {due_date}.')+
     '<div class="wide"><button class="primary">Save alert settings</button></div></form></section>'+
-    (actor.role==='Owner'?'<section class="panel"><h2>Phone notifications</h2>'+button('Manage phone notifications','phoneNotifications')+'</section>':'')+
+    ((actor.role==='Owner'||canOpenStaffChat())?'<section class="panel"><h2>Phone notifications</h2>'+button('Manage phone notifications','phoneNotifications')+'</section>':'')+
     '<section class="panel"><h2>Delivery log</h2>'+sections((workspace.mail ?? []).slice().reverse().slice(0,100),
       ['To','Subject','Status','Attempts'],row=>tr(html(row.to),html(row.subject),tag(row.status),html(row.attempts)))+'</section>';
 }
@@ -1644,7 +1646,7 @@ async function phoneNotifications() {
   formPanel('Phone notifications','Choose which alerts to receive on this phone.',
     (owner ? select('lead','New lead',[['yes','On'],['no','Off']],preferences?.lead===false?'no':'yes')+
     select('followup','Follow-up due today',[['yes','On'],['no','Off']],preferences?.followup===false?'no':'yes') : '')+
-    (canOpenStaffChat() ? select('chat','Staff Chat',[['yes','On'],['no','Off']],preferences?.chat?'yes':'no') : '')+
+    (canOpenStaffChat() ? select('chat','Staff Chat',[['yes','On'],['no','Off']],preferences?.chat===false?'no':'yes') : '')+
     (preferences?'<div class="wide">'+button('Send test notification','phonePushTest')+
       button('Disable on this phone','phonePushRemove')+'</div>':''),
     async data=>{
@@ -1662,7 +1664,7 @@ async function phoneNotifications() {
       }
       subscription??=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
       await api('phonePushSave',{...identity,subscription:subscription.toJSON(),lead:data.lead==='yes',followup:data.followup==='yes',chat:data.chat==='yes'},token);
-    },{label:'Save phone notifications',afterSave:()=>toast('Phone notifications saved')});
+    },{label:preferences?'Save phone notifications':'Enable phone notifications',afterSave:()=>toast('Phone notifications saved')});
 }
 
 async function action(raw) {
@@ -1715,6 +1717,7 @@ async function action(raw) {
     (profilePhoto()?button('Remove photo','removeProfilePhoto'):'')+
     (deviceUnlockEnabled?button('Remove device unlock','removeDeviceUnlock'):
       canUseDeviceUnlock()?button('Set up fingerprint / device unlock','setupDeviceUnlock'):'')+
+    ((actor.role==='Owner'||canOpenStaffChat())?button('Phone notifications','phoneNotifications',true):'')+
     button('Lock workspace','lock')+button('Sign out','logout')+'</div>');
   if (verb==='editDisplayName') return formPanel('Change display name','This name appears in your dashboard greeting and Staff Chat.',
     input('name','Display name',displayName(),'text','required maxlength="60" autocomplete="name"'),
@@ -2546,10 +2549,13 @@ setInterval(()=>{
   const now=Date.now();
   const clock = one('[data-dashboard-clock]');
   if (clock) {
-    const {date,time,greeting} = dashboardClock(new Date(now));
+    const {date,time,prefix,name} = dashboardClock(new Date(now));
     clock.textContent = time;
     one('[data-dashboard-date]').textContent = date;
-    one('[data-dashboard-greeting]').textContent = greeting;
+    one('[data-dashboard-greeting]').textContent = prefix+', ';
+    const nameButton = one('[data-dashboard-name]');
+    const label = name||'Set your name';
+    if (nameButton.textContent !== label) nameButton.textContent = label;
   }
   if (lockQueued||now-Math.max(activityAt,openedAt)>Math.max(1,Math.min(120,Number(currentTheme().lockMinutes)||15))*60000) {
     lockQueued=false;

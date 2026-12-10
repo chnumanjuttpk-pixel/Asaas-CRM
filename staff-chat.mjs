@@ -16,7 +16,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         <button type="button" data-inbox-filter="group" aria-pressed="false">Groups</button>
       </div>
       <div class="staff-chat-people"></div>
-      <div class="staff-inbox-tools"><button type="button" data-chat-history hidden>Staff Chat History</button><button type="button" data-chat-alerts>Notifications</button><button type="button" data-chat-my-art>My profile</button></div>
+      <div class="staff-inbox-tools"><button type="button" data-chat-history hidden>Staff Chat History</button><button type="button" data-chat-alerts>Phone notifications</button><button type="button" data-chat-my-art>My profile</button></div>
     </div>
     <div class="staff-chat-conversation">
       <div class="staff-thread-top"><button type="button" data-chat-back aria-label="Back to conversations">←</button>
@@ -803,18 +803,23 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       }
       if (!same()) return;
       renderPending(matchContext().outbox);
-      if (sendError) {status.textContent = 'Message still pending. ' + sendError;retry.hidden = false;}
-      else retry.hidden = true;
+      if (sendError) {nextOutboxRetry = Date.now() + 5000;status.textContent = 'Message still pending. ' + sendError;retry.hidden = false;}
+      else {retry.hidden = true;nextOutboxRetry = 0;}
     } finally {
       sending = false;
-      if (same()) void refresh();
+      if (same()) {
+        if (!sendError && matchContext().outbox.length) void flushOutbox();
+        else void refresh();
+      }
     }
   }
+
+  let nextOutboxRetry = 0;
 
   async function refresh(forceRoster=false) {
     const context = matchContext();
     if (!context) return;
-    if (running) {refreshQueued = true;return;}
+    if (running) {if (forceRoster) refreshQueued = true;return;}
     renderPending(context.outbox);
     if (!navigator.onLine) {
       status.textContent = 'Offline. Queued messages send when you reconnect.';
@@ -823,7 +828,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     running = true;
     const same = () => matchContext()?.scope === context.scope;
     try {
-      if (forceRoster || !rosterLoaded || Date.now()-lastRosterAt >= (panel.hidden ? 7000 : 12000)) {
+      if (forceRoster || !rosterLoaded || Date.now()-lastRosterAt >= (panel.hidden ? 6000 : 12000)) {
         const next = await request(context,'staffChatList');
         if (!same()) return;
         rosterLoaded = true;
@@ -1003,7 +1008,11 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   window.addEventListener('online', () => {void flushOutbox();void refresh(true);});
   window.addEventListener('offline', () => void refresh());
   document.addEventListener('visibilitychange', () => {if (!document.hidden) void refresh();});
-  window.setInterval(() => {if (!document.hidden) {void flushOutbox();void refresh();}}, 5000);
+  window.setInterval(() => {
+    if (document.hidden) return;
+    if (Date.now() >= nextOutboxRetry) void flushOutbox();
+    if (!running && !sending) void refresh();
+  }, 2500);
   return {
     mountPage(container) {
       if (!container || !matchContext()) return;
