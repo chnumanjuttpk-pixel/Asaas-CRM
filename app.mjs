@@ -598,6 +598,18 @@ function dashboardCommissions() {
     '</b></div><div class="pair"><span>Total paid</span><b>'+html(amount(paid))+'</b></div></section>';
 }
 
+const karachiDate = new Intl.DateTimeFormat('en-PK',{timeZone:'Asia/Karachi',weekday:'long',day:'numeric',month:'short'});
+const karachiTime = new Intl.DateTimeFormat('en-PK',{timeZone:'Asia/Karachi',hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true});
+const karachiHour = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Karachi',hour:'numeric',hourCycle:'h23'});
+function dashboardClock(now = new Date()) {
+  const hour = Number(karachiHour.format(now));
+  const email = actor?.email?.toLowerCase() || '';
+  const member = active('staff').find(row => row.values.email?.toLowerCase() === email);
+  const name = member?.values.name || actor?.name || email.split('@')[0] || '';
+  const prefix = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  return {date:karachiDate.format(now),time:karachiTime.format(now),greeting:name ? prefix+', '+name : prefix};
+}
+
 function dashboard() {
   const stats=totals();
   const preset=currentTheme().preset;
@@ -646,10 +658,10 @@ function dashboard() {
   }
   const todayCount=layout==='emerald'&&available('followups')?active('followups')
     .filter(row=>followupTiming(row)==='Today').length:null;
+  const {date,time,greeting} = dashboardClock();
   return '<div class="overview layout-'+layout+'"><section class="dashboard-intro"><div class="overview-heading"><div class="date-label">'+svg('calendar')+
-    html(new Date().toLocaleDateString('en-PK',{weekday:'long',day:'numeric',month:'short'}))+
-    '</div><h1>Workspace overview</h1><p>'+html(workspace.name)+'</p>'+
-    (feature&&currentTheme().motion!=='Off'?'<button class="replay-motion" data-go="replayMotion">'+svg('sync')+' Replay animations</button>':'')+'</div>'+
+    '<span data-dashboard-date>'+html(date)+'</span><time data-dashboard-clock>'+html(time)+'</time>'+
+    '</div><h1 data-dashboard-greeting>'+html(greeting)+'</h1><p>'+html(workspace.name)+'</p></div>'+
     (todayCount!==null?'<div class="overview-balance"><span>Today’s follow-ups</span><strong>'+todayCount+'</strong>'+
       button('Open today’s list','followupFilter:Today')+'</div>':
       available('payments')?'<div class="overview-balance"><span>Collections</span><strong>'+html(amount(stats.collections))+'</strong></div>':'')+
@@ -2444,6 +2456,13 @@ let syncTick=0;
 setInterval(()=>{
   if (!key||!workspace) return;
   const now=Date.now();
+  const clock = one('[data-dashboard-clock]');
+  if (clock) {
+    const {date,time,greeting} = dashboardClock(new Date(now));
+    clock.textContent = time;
+    one('[data-dashboard-date]').textContent = date;
+    one('[data-dashboard-greeting]').textContent = greeting;
+  }
   if (lockQueued||now-Math.max(activityAt,openedAt)>Math.max(1,Math.min(120,Number(currentTheme().lockMinutes)||15))*60000) {
     lockQueued=false;
     scheduleLock();return;

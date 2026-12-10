@@ -7,7 +7,7 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
     <div class="staff-chat-directory"><input type="search" aria-label="Find staff" placeholder="Find staff"><div class="staff-chat-people"></div></div>
     <div class="staff-chat-conversation"><b data-chat-person>Select a staff member</b><div class="staff-chat-messages" role="log"></div>
     <form hidden><input aria-label="Message" placeholder="Write a message" required maxlength="4000"><button>Send</button></form>
-    <small role="status"></small></div>`;
+    <div class="staff-chat-pending" aria-label="Queued messages"></div><small role="status"></small> <button type="button" data-chat-retry hidden>Retry</button></div>`;
   const bubbles = document.createElement('div');
   bubbles.className = 'staff-chat-bubbles';
   bubbles.setAttribute('aria-label', 'Unread staff chats');
@@ -17,7 +17,18 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
   const people = panel.querySelector('.staff-chat-people');
   const messages = panel.querySelector('.staff-chat-messages');
   const status = panel.querySelector('[role=status]');
+  const retry = panel.querySelector('[data-chat-retry]');
+  const pending = panel.querySelector('.staff-chat-pending');
+  const dayFormat = new Intl.DateTimeFormat('en-PK',{timeZone:'Asia/Karachi',dateStyle:'medium'});
   const form = panel.querySelector('form');
+  const renderPending = items => {
+    pending.replaceChildren(...items.filter(item => item.peer === peer).map(item => {
+      const row = document.createElement('div');
+      row.textContent = item.body + ' · Pending';
+      return row;
+    }));
+  };
+  retry.onclick = () => void refresh();
   const input = form.querySelector('input');
   let scope = '';
   let peer = '';
@@ -32,6 +43,8 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
     peer = '';
     personName.textContent = 'Select a staff member';
     form.hidden = true;
+    pending.replaceChildren();
+    retry.hidden = true;
     input.value = '';
     lastRead = 0;
     messageSignature = '';
@@ -98,22 +111,37 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
     const context = matchContext();
     if (!context) return;
     if (running) {refreshQueued = true; return;}
+    renderPending(context.outbox);
     if (!navigator.onLine) {
       status.textContent = 'Offline. Queued messages send when you reconnect.';
       return;
     }
     running = true;
+    retry.hidden = true;
     const same = () => matchContext()?.scope === context.scope;
     try {
+      let sendError = '';
+      let sentCount = 0;
       for (const message of context.outbox.slice(0, 8)) {
-        await request(context, 'staffChatSend', message);
-        if (!same()) return;
-        await updateOutbox(context, items => items.filter(item => item.messageId !== message.messageId));
+        status.textContent = 'Sending…';
+        try {
+          await request(context, 'staffChatSend', message);
+          if (!same()) return;
+          await updateOutbox(context, items => items.filter(item => item.messageId !== message.messageId));
+          sentCount++;
+        } catch (error) {
+          if (!same()) return;
+          sendError ||= error.message;
+          if (!/Staff member is unavailable|storage limit/.test(error.message)) break;
+        }
       }
+      if (!same()) return;
+      renderPending(matchContext().outbox);
       const next = await request(context, 'staffChatList');
       if (!same()) return;
       refreshRoster(next);
-      status.textContent = '';
+      status.textContent = sendError ? 'Message still pending. ' + sendError : sentCount ? 'Message sent.' : '';
+      retry.hidden = !sendError;
       const selected = peer;
       if (panel.hidden || !selected) return;
       const result = await request(context, 'staffChatOpen', {peer: selected});
@@ -121,7 +149,8 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
       const signature = JSON.stringify(result);
       if (signature !== messageSignature) {
         messageSignature = signature;
-        messages.replaceChildren(...result.messages.map(message => {
+        let previousDay = '';
+        messages.replaceChildren(...result.messages.flatMap(message => {
           const row = document.createElement('div');
           row.className = message.from === context.actorId ? 'mine' : 'theirs';
           row.textContent = message.body;
@@ -129,8 +158,38 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
           const sentAt = new Date(message.at);
           time.textContent = sentAt.toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) +
             (message.from === context.actorId ? (result.seen >= message.number ? ' · ✓✓ Seen' : ' · ✓ Sent') : '');
-          row.append(time);
-          return row;
+          const reactions = document.createElement('span');
+          reactions.className = 'staff-chat-reactions';
+          for (const emoji of ['👍','❤️','😂','🎉','😮']) {
+            const control = document.createElement('button');
+            control.type = 'button';
+            const count = Object.values(message.reactions || {}).filter(value => value === emoji).length;
+            const mine = message.reactions?.[context.actorId] === emoji;
+            control.textContent = emoji + (count ? ' ' + count : '');
+            control.setAttribute('aria-pressed',String(mine));
+            control.onclick = async () => {
+              if (!same() || selected !== peer) return;
+              try {
+                await request(context,'staffChatReact',{peer:selected,messageId:message.id,emoji:mine ? '' : emoji});
+                void refresh();
+              } catch (error) {
+                if (same()) status.textContent = error.message;
+              }
+            };
+            reactions.append(control);
+          }
+          const picker = document.createElement('details');
+          const label = document.createElement('summary');
+          label.textContent = 'React';
+          picker.append(label,reactions);
+          row.append(time,picker);
+          const day = dayFormat.format(sentAt);
+          if (day === previousDay) return [row];
+          previousDay = day;
+          const divider = document.createElement('p');
+          divider.className = 'staff-chat-day';
+          divider.textContent = day;
+          return [divider,row];
         }));
         messages.scrollTop = messages.scrollHeight;
       }
@@ -140,7 +199,10 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
         if (same() && selected === peer) lastRead = latest;
       }
     } catch (error) {
-      if (same()) status.textContent = error.message;
+      if (same()) {
+        status.textContent = error.message;
+        retry.hidden = false;
+      }
     } finally {
       running = false;
       if (refreshQueued) {refreshQueued = false; void refresh();}
@@ -161,6 +223,7 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
       await updateOutbox(context, items => [...items, item]);
       if (matchContext()?.scope !== context.scope) return;
       if (selected === peer && input.value.trim() === body) input.value = '';
+      renderPending(matchContext().outbox);
       status.textContent = navigator.onLine ? 'Queued for sending.' : 'Saved on this device. Waiting for internet.';
       void refresh();
     } catch (error) {

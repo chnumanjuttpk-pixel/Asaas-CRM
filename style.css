@@ -957,3 +957,11 @@ body{background:radial-gradient(ellipse at 88% 5%,var(--page-glow,transparent),t
   .full-chat-page .staff-chat-people {flex-direction:row}
   .full-chat-page .staff-chat-people button {white-space:nowrap}
 }
+[data-dashboard-clock] {font-variant-numeric:tabular-nums;border-inline-start:1px solid currentColor;padding-inline-start:7px}
+.staff-chat-pending {font-size:.8rem;margin-block:6px;color:var(--muted);overflow-wrap:anywhere}
+.staff-chat-pending > div {padding:4px 6px;border-inline-start:2px solid var(--brand);margin-block:4px}
+.staff-chat-day {text-align:center;color:var(--muted);font-size:.75rem}
+.staff-chat-reactions {display:flex;flex-wrap:wrap;gap:3px}
+.staff-chat-reactions button {padding:4px;font-size:.8rem}
+.staff-chat-reactions button[aria-pressed=true] {border-color:var(--brand)}
+.staff-chat-messages summary {cursor:pointer;font-size:.75rem}
