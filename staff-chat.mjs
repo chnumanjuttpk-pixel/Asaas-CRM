@@ -1,17 +1,38 @@
 import {installBubbleDrag} from './movable-bubble.mjs';
 import {attachStaffCalls} from './staff-call.mjs';
 
-export function attachStaffChat({getContext, request, updateOutbox, verifyDevice, openNotifications}) {
+export function attachStaffChat({getContext, request, updateOutbox, verifyDevice, openNotifications, previewCall}) {
   const panel = document.createElement('section');
   panel.className = 'staff-chat-panel';
   panel.hidden = true;
   panel.setAttribute('aria-label', 'Staff Chat');
-  panel.innerHTML = `<header><strong>Staff Chat</strong><button type="button" data-chat-close aria-label="Close chat">×</button></header>
-    <div class="staff-chat-directory"><button type="button" data-chat-group>New group</button><button type="button" data-chat-history hidden>Staff Chat History</button><button type="button" data-chat-alerts>Notifications</button><button type="button" data-chat-my-art>My profile</button><input type="search" aria-label="Find staff" placeholder="Find staff"><div class="staff-chat-people"></div></div>
-    <div class="staff-chat-conversation"><div data-chat-locked hidden></div><button type="button" data-chat-person>Select a staff member</button><small data-chat-presence></small><button type="button" data-chat-settings hidden>Chat settings</button><button type="button" data-chat-gallery hidden>Shared media</button>
-      <div class="staff-chat-selection" hidden><strong data-chat-count></strong><button type="button" data-chat-all>Select all</button><button type="button" data-chat-forward>Forward</button><button type="button" data-chat-delete>Delete</button><button type="button" data-chat-cancel>Cancel</button></div><div class="staff-chat-pages"><button type="button" data-chat-older hidden>Load older messages</button><button type="button" data-chat-latest hidden>Back to latest</button></div><div class="staff-chat-messages" role="log"></div>
-    <form hidden><input aria-label="Message" placeholder="Write a message" maxlength="4000"><button type="button" data-chat-attach aria-label="Attach photo or video">＋</button><input type="file" data-chat-file accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" hidden><button type="button" data-chat-emoji aria-label="Add emoji">☺</button><button type="button" data-chat-sticker aria-label="Send sticker">★</button><button>Send</button></form>
-    <div class="staff-chat-pending" aria-label="Queued messages"></div><small role="status"></small> <button type="button" data-chat-retry hidden>Retry</button></div>`;
+  panel.innerHTML = `<header><strong>Quick chat</strong><button type="button" data-chat-close aria-label="Close chat">×</button></header>
+    <div class="staff-chat-directory">
+      <div class="staff-inbox-title"><strong>Inbox</strong><button type="button" data-chat-group>New group</button></div>
+      <input type="search" aria-label="Find staff" placeholder="Search conversations">
+      <div class="staff-inbox-filters" aria-label="Filter conversations">
+        <button type="button" data-inbox-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-inbox-filter="unread" aria-pressed="false">Unread</button>
+        <button type="button" data-inbox-filter="group" aria-pressed="false">Groups</button>
+      </div>
+      <div class="staff-chat-people"></div>
+      <div class="staff-inbox-tools"><button type="button" data-chat-history hidden>Staff Chat History</button><button type="button" data-chat-alerts>Notifications</button><button type="button" data-chat-my-art>My profile</button></div>
+    </div>
+    <div class="staff-chat-conversation">
+      <div class="staff-thread-top"><button type="button" data-chat-back aria-label="Back to conversations">←</button>
+        <div class="staff-thread-identity"><button type="button" data-chat-person>Select a staff member</button><small data-chat-presence></small></div>
+        <div class="staff-thread-tools"><button type="button" data-chat-settings hidden>Settings</button><button type="button" data-chat-gallery hidden>Media</button></div>
+      </div>
+      <div data-chat-locked hidden></div>
+      <div class="staff-chat-selection" hidden><strong data-chat-count></strong><button type="button" data-chat-all>Select all</button><button type="button" data-chat-forward>Forward</button><button type="button" data-chat-delete>Delete</button><button type="button" data-chat-cancel>Cancel</button></div>
+      <div class="staff-chat-pages"><button type="button" data-chat-older hidden>Load older messages</button><button type="button" data-chat-latest hidden>Back to latest</button></div>
+      <div class="staff-chat-messages" role="log"></div>
+      <div class="staff-chat-pending" aria-label="Queued messages"></div>
+      <div class="staff-chat-send-status"><small role="status"></small><button type="button" data-chat-retry hidden>Retry</button></div>
+      <form hidden><input aria-label="Message" placeholder="Write a message" maxlength="4000">
+        <button type="button" data-chat-attach aria-label="Attach photo or video">＋</button><input type="file" data-chat-file accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" hidden>
+        <button type="button" data-chat-emoji aria-label="Add emoji">☺</button><button type="button" data-chat-sticker aria-label="Send sticker">★</button><button>Send</button></form>
+    </div>`;
   const bubbles = document.createElement('div');
   bubbles.className = 'staff-chat-bubbles';
   bubbles.setAttribute('aria-label', 'Unread staff chats');
@@ -21,6 +42,16 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     storageKey:'asaas-staff-bubble-position-v1'
   });
   const search = panel.querySelector('[type=search]');
+  let inboxFilter = 'all';
+  for (const control of panel.querySelectorAll('[data-inbox-filter]')) {
+    control.onclick = () => {
+      inboxFilter = control.dataset.inboxFilter;
+      for (const option of panel.querySelectorAll('[data-inbox-filter]')) {
+        option.setAttribute('aria-pressed',String(option === control));
+      }
+      refreshRoster(roster,true);
+    };
+  }
   const personName = panel.querySelector('[data-chat-person]');
   const presenceLabel = panel.querySelector('[data-chat-presence]');
   const historyButton = panel.querySelector('[data-chat-history]');
@@ -598,6 +629,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     lockRevision++;
     resetPages();
     peer = '';
+    delete panel.dataset.conversation;
     calls.reset();
     if (dialog.open) dialog.close();
     selectedIds.clear();
@@ -645,6 +677,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
     const context = matchContext();
     if (!context) return;
     panel.hidden = false;
+    panel.dataset.conversation = 'open';
     if (peer !== id) {
       peer = id;
       resetPages();
@@ -688,7 +721,7 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       lockPanel.replaceChildren(button('Unlock chat',() => verifyChat(context,id)));
     }
     applyConversationSettings();
-    if (!locked) input.focus();
+    if (!locked && !matchMedia('(max-width: 680px)').matches) input.focus();
     calls.paint();
     void refresh();
   }
@@ -696,12 +729,14 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   function refreshRoster(next, force = false) {
     const position = item => item.settings?.pinPosition === 'bottom' ? 2 :
       item.settings?.pinPosition === 'top' || item.settings?.pin ? 0 : 1;
-    const sorted = [...next].sort((a,b) => position(a)-position(b) || Number(!!b.settings?.favourite)-Number(!!a.settings?.favourite));
+    const sorted = [...next].sort((a,b) => position(a)-position(b) || Number(!!b.settings?.favourite)-Number(!!a.settings?.favourite) || (b.latest?.at||0)-(a.latest?.at||0));
     if (!force && JSON.stringify(sorted) === JSON.stringify(roster) && people.childElementCount) return;
     roster = sorted;
     applyConversationSettings();
     const query = search.value.trim().toLowerCase();
-    const filtered = roster.filter(person => person.name.toLowerCase().includes(query));
+    const context = getContext();
+    const filtered = roster.filter(person => person.name.toLowerCase().includes(query) &&
+      (inboxFilter === 'all' || (inboxFilter === 'unread' ? person.unread > 0 : person.kind === 'group')));
     for (const [container, entries] of [[people, filtered], [bubbles, roster.filter(person => person.unread).slice(0, 4)]]) {
       container.replaceChildren(...entries.map(person => {
         const button = document.createElement('button');
@@ -711,7 +746,22 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
         initials.textContent = person.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
         const caption = document.createElement('span');
         caption.textContent = (person.settings?.pin ? '📌 ' : person.settings?.favourite ? '★ ' : '') + person.name + (person.unread ? ' · ' + person.unread : '');
-        button.append(initials, caption);
+        if (container === people) {
+          const details = document.createElement('span');
+          details.className = 'staff-inbox-row';
+          const description = document.createElement('small');
+          const isLocked = context && lockEnabled(context,person.id) && unlocked !== person.id;
+          description.textContent = isLocked ? 'Locked conversation' : person.latest ?
+            (person.latest.mine ? 'You: ' : '') + person.latest.text : 'Start a conversation';
+          details.append(caption,description);
+          const activity = document.createElement('time');
+          if (person.latest) activity.textContent = new Date(person.latest.at).toLocaleTimeString('en-PK',
+            {timeZone:'Asia/Karachi',hour:'numeric',minute:'2-digit'});
+          button.dataset.unread = String(!!person.unread);
+          button.append(initials,details,activity);
+        } else {
+          button.append(initials,caption);
+        }
         button.setAttribute('aria-pressed', String(peer === person.id));
         button.onclick = () => {openPerson(person.id);refreshRoster(roster,true);};
         return button;
@@ -904,6 +954,12 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
   }
 
   panel.querySelector('[data-chat-close]').onclick = close;
+  panel.querySelector('[data-chat-back]').onclick = () => {
+    close();
+    panel.hidden = false;
+    search.focus({preventScroll:true});
+    void refresh();
+  };
   form.onsubmit = async event => {
     event.preventDefault();
     const context = matchContext();
@@ -936,13 +992,13 @@ export function attachStaffChat({getContext, request, updateOutbox, verifyDevice
       submit.disabled = false;
     }
   };
-  const calls = attachStaffCalls(panel.querySelector('.staff-chat-conversation'), {
+  const calls = attachStaffCalls(panel.querySelector('.staff-thread-tools'), {
     getScope: () => {
       const context = getContext();
-      return context && !panel.hidden && peer && (!lockEnabled(context,peer) || unlocked === peer) ? {context,peer} : null;
+      return context && !panel.hidden && peer && (!lockEnabled(context,peer) || unlocked === peer) ? {context,peer,name:roster.find(item=>item.id===peer)?.name || personName.textContent} : null;
     },
     request: (scope,step,payload) => request(scope.context,'staffChatCall',{...payload,peer:scope.peer,step}),
-    report
+    report,previewCall
   });
   window.addEventListener('online', () => {void flushOutbox();void refresh(true);});
   window.addEventListener('offline', () => void refresh());

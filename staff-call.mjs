@@ -1,6 +1,17 @@
-export function attachStaffCalls(container, {getScope, request, report}) {
+export function attachStaffCalls(container, {getScope, request, report, previewCall = false}) {
   const controls = document.createElement('div');
   controls.className = 'staff-call-controls';
+  const invitationStatus = document.createElement('small');
+  invitationStatus.className = 'staff-call-invitation';
+  const screen = document.createElement('dialog');
+  screen.className = 'staff-call-screen';
+  screen.setAttribute('aria-label','Staff call');
+  const body = document.createElement('div');
+  body.className = 'staff-call-body';
+  const badge = document.createElement('span');
+  badge.className = 'staff-call-badge';
+  const name = document.createElement('h2');
+  const kind = document.createElement('p');
   const status = document.createElement('small');
   status.setAttribute('role','status');
   const media = document.createElement('div');
@@ -22,14 +33,51 @@ export function attachStaffCalls(container, {getScope, request, report}) {
     for (const track of tracks) track.enabled = enable;
     mute.textContent = enable ? 'Mute' : 'Unmute';
   });
-  controls.append(voice,video,join,mute,leave,status,media);
+  const camera = button('Camera off',() => {
+    const tracks = call?.stream.getVideoTracks() || [];
+    const enable = !tracks.some(track => track.enabled);
+    for (const track of tracks) track.enabled = enable;
+    camera.textContent = enable ? 'Camera off' : 'Camera on';
+  });
+  const timer = document.createElement('time');
+  const actions = document.createElement('div');
+  actions.className = 'staff-call-actions';
+  actions.append(mute,camera,leave);
+  body.append(kind,badge,name,status,timer,media,actions);
+  screen.append(body);
+  controls.append(voice,video,join,invitationStatus);
   container.append(controls);
+  document.body.append(screen);
   let call;
   let invitation;
   let connecting = false;
   let polling = false;
   let nextIdleCheck = 0;
   let lastScope;
+  let attempt = 0;
+  let connectedAt = 0;
+
+  function showScreen(scope,type) {
+    const label = scope.name || 'Staff';
+    name.textContent = label;
+    badge.textContent = label.trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase();
+    kind.textContent = (type === 'video' ? 'Video call' : 'Voice call') + (previewCall ? ' · Preview' : '');
+    screen.dataset.mode = type;
+    connectedAt = 0;
+    timer.textContent = '00:00';
+    media.replaceChildren();
+    camera.textContent = 'Camera off';
+    if (!screen.open) screen.showModal();
+  }
+
+  function updateTimer() {
+    if (!connectedAt || !screen.open) return;
+    const seconds = Math.floor((Date.now()-connectedAt)/1000);
+    timer.textContent = String(Math.floor(seconds/60)).padStart(2,'0') + ':' + String(seconds%60).padStart(2,'0');
+  }
+
+  screen.addEventListener('cancel',event=>{event.preventDefault();disconnect();});
+  window.setInterval(updateTimer,1000);
 
   const sameScope = scope => {
     const active = getScope();
@@ -40,7 +88,10 @@ export function attachStaffCalls(container, {getScope, request, report}) {
     controls.hidden = !getScope();
     voice.hidden = video.hidden = !!call || !!invitation;
     join.hidden = !invitation || !!call;
-    leave.hidden = mute.hidden = !call;
+    leave.hidden = !screen.open;
+    leave.textContent = call ? 'End call' : 'Close';
+    mute.hidden = !call;
+    camera.hidden = !call || screen.dataset.mode !== 'video';
     join.textContent = invitation?.mode === 'video' ? 'Join video call' : 'Join voice call';
     voice.disabled = video.disabled = join.disabled = connecting;
   }
@@ -58,15 +109,19 @@ export function attachStaffCalls(container, {getScope, request, report}) {
 
   function disconnect() {
     const previous = call;
+    attempt++;
+    connecting = false;
+    connectedAt = 0;
     call = undefined;
     invitation = undefined;
-    if (previous) {
+    if (previous && !previous.preview) {
       for (const {connection} of previous.connections.values()) connection.close();
       for (const track of previous.stream.getTracks()) track.stop();
       void request(previous.scope,'leave',{callId:previous.id}).catch(() => {});
     }
     media.replaceChildren();
     status.textContent = '';
+    if (screen.open) screen.close();
     paint();
   }
 
@@ -75,28 +130,36 @@ export function attachStaffCalls(container, {getScope, request, report}) {
     if (!scope || connecting || call) return;
     const type = mode || invitation?.mode;
     const inviteId = invitation?.id;
-    if (!type || !navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) {
+    if (!type || (!previewCall && (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection))) {
       report(new Error('This browser does not support voice or video calls.'));
       return;
     }
     connecting = true;
+    const currentAttempt = ++attempt;
+    showScreen(scope,type);
     paint();
+    if (previewCall) {
+      connecting = false;
+      status.textContent = 'Sample call screen · No mic or camera access';
+      paint();
+      return;
+    }
     status.textContent = type === 'video' ? 'Waiting for camera and mic access…' : 'Waiting for mic access…';
     let stream;
     let state;
     try {
       stream = await navigator.mediaDevices.getUserMedia({audio:true,video:type === 'video'});
-      if (!sameScope(scope)) return;
+      if (currentAttempt !== attempt || !sameScope(scope)) return;
       status.textContent = 'Connecting call…';
       state = await request(scope,mode ? 'start' : 'join',mode ? {mode} : {callId:inviteId});
-      if (!sameScope(scope)) return;
+      if (currentAttempt !== attempt || !sameScope(scope)) return;
       call = {id:state.id,scope,stream,iceServers:state.iceServers,connections:new Map(),seen:new Set()};
       invitation = undefined;
       mute.textContent = 'Mute';
       if (type === 'video') showStream(stream,true);
       status.textContent = 'Waiting for staff to join…';
     } catch (error) {
-      if (sameScope(scope)) {
+      if (currentAttempt === attempt && sameScope(scope)) {
         const message = error.name === 'NotAllowedError' ? 'Allow mic and camera access in your browser to start the call.' :
           error.name === 'NotFoundError' ? 'No mic or camera is available on this device.' : error.message;
         status.textContent = message;
@@ -107,9 +170,11 @@ export function attachStaffCalls(container, {getScope, request, report}) {
         for (const track of stream?.getTracks() || []) track.stop();
         if (state) void request(scope,'leave',{callId:state.id}).catch(() => {});
       }
-      connecting = false;
-      paint();
-      if (call) void poll();
+      if (currentAttempt === attempt) {
+        connecting = false;
+        paint();
+        if (call) void poll();
+      }
     }
   }
 
@@ -124,7 +189,10 @@ export function attachStaffCalls(container, {getScope, request, report}) {
     };
     connection.onconnectionstatechange = () => {
       if (call !== active) return;
-      if (connection.connectionState === 'connected') status.textContent = 'Connected';
+      if (connection.connectionState === 'connected') {
+        if (!connectedAt) connectedAt=Date.now();
+        status.textContent = 'Connected';
+      }
       if (connection.connectionState === 'failed') {
         const relay = active.iceServers.some(server=>[server.urls].flat().some(url=>/^turns?:/.test(url)));
         status.textContent = relay ? 'Connection failed. Leave and rejoin to retry.' :
@@ -159,7 +227,7 @@ export function attachStaffCalls(container, {getScope, request, report}) {
 
   async function poll() {
     const scope = getScope();
-    if (!scope || polling || connecting) return;
+    if (!scope || polling || connecting || previewCall) return;
     const scopeKey = scope.context.scope + ':' + scope.peer;
     if (!call && lastScope === scopeKey && Date.now() < nextIdleCheck) return;
     if (!call) {
@@ -172,7 +240,7 @@ export function attachStaffCalls(container, {getScope, request, report}) {
       if (!active) {
         invitation = await request(scope,'status',{});
         if (!sameScope(scope)) invitation = undefined;
-        status.textContent = invitation?.participants.length ? 'Incoming staff call' : '';
+        invitationStatus.textContent = invitation?.participants.length ? 'Incoming call' : '';
         if (invitation && !invitation.participants.length) invitation = undefined;
         return;
       }
@@ -235,7 +303,7 @@ export function attachStaffCalls(container, {getScope, request, report}) {
   }
 
   window.setInterval(() => {if (!document.hidden || call) void poll();},2500);
-  window.addEventListener('pagehide',() => {if (call) disconnect();});
+  window.addEventListener('pagehide',() => {if (call || connecting) disconnect();});
   paint();
   return {reset:disconnect,paint};
 }
