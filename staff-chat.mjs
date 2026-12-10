@@ -1,20 +1,64 @@
-export function attachStaffChat({getContext, request, updateOutbox}) {
+import {installBubbleDrag} from './movable-bubble.mjs';
+import {attachStaffCalls} from './staff-call.mjs';
+
+export function attachStaffChat({getContext, request, updateOutbox, verifyDevice, openNotifications}) {
   const panel = document.createElement('section');
   panel.className = 'staff-chat-panel';
   panel.hidden = true;
   panel.setAttribute('aria-label', 'Staff Chat');
   panel.innerHTML = `<header><strong>Staff Chat</strong><button type="button" data-chat-close aria-label="Close chat">×</button></header>
-    <div class="staff-chat-directory"><input type="search" aria-label="Find staff" placeholder="Find staff"><div class="staff-chat-people"></div></div>
-    <div class="staff-chat-conversation"><b data-chat-person>Select a staff member</b><div class="staff-chat-messages" role="log"></div>
-    <form hidden><input aria-label="Message" placeholder="Write a message" required maxlength="4000"><button>Send</button></form>
+    <div class="staff-chat-directory"><button type="button" data-chat-group>New group</button><button type="button" data-chat-history hidden>Staff Chat History</button><button type="button" data-chat-alerts>Notifications</button><button type="button" data-chat-my-art>My profile</button><input type="search" aria-label="Find staff" placeholder="Find staff"><div class="staff-chat-people"></div></div>
+    <div class="staff-chat-conversation"><div data-chat-locked hidden></div><button type="button" data-chat-person>Select a staff member</button><small data-chat-presence></small><button type="button" data-chat-settings hidden>Chat settings</button><button type="button" data-chat-gallery hidden>Shared media</button>
+      <div class="staff-chat-selection" hidden><strong data-chat-count></strong><button type="button" data-chat-all>Select all</button><button type="button" data-chat-forward>Forward</button><button type="button" data-chat-delete>Delete</button><button type="button" data-chat-cancel>Cancel</button></div><div class="staff-chat-pages"><button type="button" data-chat-older hidden>Load older messages</button><button type="button" data-chat-latest hidden>Back to latest</button></div><div class="staff-chat-messages" role="log"></div>
+    <form hidden><input aria-label="Message" placeholder="Write a message" maxlength="4000"><button type="button" data-chat-attach aria-label="Attach photo or video">＋</button><input type="file" data-chat-file accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" hidden><button type="button" data-chat-emoji aria-label="Add emoji">☺</button><button type="button" data-chat-sticker aria-label="Send sticker">★</button><button>Send</button></form>
     <div class="staff-chat-pending" aria-label="Queued messages"></div><small role="status"></small> <button type="button" data-chat-retry hidden>Retry</button></div>`;
   const bubbles = document.createElement('div');
   bubbles.className = 'staff-chat-bubbles';
   bubbles.setAttribute('aria-label', 'Unread staff chats');
   document.body.append(bubbles, panel);
+  const bubbleDrag = installBubbleDrag({
+    dockSelector:'.staff-chat-bubbles',triggerSelector:'.staff-chat-bubbles button',
+    storageKey:'asaas-staff-bubble-position-v1'
+  });
   const search = panel.querySelector('[type=search]');
   const personName = panel.querySelector('[data-chat-person]');
+  const presenceLabel = panel.querySelector('[data-chat-presence]');
+  const historyButton = panel.querySelector('[data-chat-history]');
+  const alertButton = panel.querySelector('[data-chat-alerts]');
+  alertButton.hidden = !openNotifications;
+  alertButton.onclick = async () => {
+    try {await openNotifications();}
+    catch (error) {report(error);}
+  };
+  let profile = {};
+  let lastPresenceAt = 0;
+  let lastTypingAt = 0;
+
+  function sendPresence(typing) {
+    const context = matchContext();
+    if (!context || panel.hidden || !peer || !navigator.onLine) return;
+    void request(context,'staffChatPresence',{peer,typing}).catch(() => {});
+  }
   const people = panel.querySelector('.staff-chat-people');
+  const older = panel.querySelector('[data-chat-older]');
+  const latestButton = panel.querySelector('[data-chat-latest]');
+  let olderBefore = null;
+  let historyBefore = null;
+  function resetPages() {
+    olderBefore = historyBefore = null;
+    older.hidden = latestButton.hidden = true;
+  }
+  older.onclick = () => {
+    if (!olderBefore) return;
+    historyBefore = olderBefore;
+    messageSignature = '';
+    void refresh();
+  };
+  latestButton.onclick = () => {
+    historyBefore = null;
+    messageSignature = '';
+    void refresh();
+  };
   const messages = panel.querySelector('.staff-chat-messages');
   const status = panel.querySelector('[role=status]');
   const retry = panel.querySelector('[data-chat-retry]');
@@ -22,31 +66,548 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
   const dayFormat = new Intl.DateTimeFormat('en-PK',{timeZone:'Asia/Karachi',dateStyle:'medium'});
   const form = panel.querySelector('form');
   const renderPending = items => {
+    const context = getContext();
+    if (context && lockEnabled(context,peer) && unlocked !== peer) {pending.replaceChildren();return;}
     pending.replaceChildren(...items.filter(item => item.peer === peer).map(item => {
       const row = document.createElement('div');
-      row.textContent = item.body + ' · Pending';
+      row.textContent = (item.body || item.sticker || item.attachment?.name || 'Attachment') + ' · Pending';
       return row;
     }));
   };
   retry.onclick = () => void refresh();
   const input = form.querySelector('input');
+  const fileInput = form.querySelector('[data-chat-file]');
+  panel.querySelector('[data-chat-attach]').onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const file = fileInput.files[0];
+    if (file?.size > 500000) {
+      fileInput.value = '';
+      status.textContent = 'Attachment limit is 500 KB.';
+      return;
+    }
+    if (file) status.textContent = 'Attached: ' + file.name;
+  };
+  const readFile = file => new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({name:file.name,data:reader.result});
+    reader.onerror = () => reject(new Error('Could not read the attachment.'));
+    reader.readAsDataURL(file);
+  });
   let scope = '';
   let peer = '';
   let roster = [];
   let running = false;
   let messageSignature = '';
   let lastRead = 0;
+  let lastDelivered = 0;
   let refreshQueued = false;
+
+  const selectedIds = new Set();
+  let visibleMessages = [];
+  const dialog = document.createElement('dialog');
+  dialog.className = 'staff-chat-dialog';
+  document.body.append(dialog);
+  const selection = panel.querySelector('.staff-chat-selection');
+  const settingsButton = panel.querySelector('[data-chat-settings]');
+  const galleryButton = panel.querySelector('[data-chat-gallery]');
+  const button = (label, handler) => {
+    const node = document.createElement('button');
+    node.type = 'button';
+    node.textContent = label;
+    node.onclick = handler;
+    return node;
+  };
+
+  function prompt(title, fields) {
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    dialog.replaceChildren(heading,...fields,button('Cancel',() => dialog.close()));
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function updateSelection() {
+    selection.hidden = !selectedIds.size;
+    selection.querySelector('[data-chat-count]').textContent = selectedIds.size + ' selected';
+    for (const row of messages.querySelectorAll('[data-message-id]')) {
+      row.classList.toggle('selected-message',selectedIds.has(row.dataset.messageId));
+    }
+  }
+
+  function selectMessage(id) {
+    if (selectedIds.has(id)) selectedIds.delete(id);
+    else selectedIds.add(id);
+    updateSelection();
+  }
+
+  const report = error => {status.textContent = error.message;};
+
+  const lockPanel = panel.querySelector('[data-chat-locked]');
+  let unlocked = '';
+  let lockRevision = 0;
+  const chatKey = (context,id) => 'asaas-chat-lock:' + JSON.stringify([context.companyId,context.actorId,id]);
+  function lockEnabled(context,id) {
+    try {return localStorage.getItem(chatKey(context,id)) === '1';}
+    catch {return false;}
+  }
+
+  function changeChatLock(context,id,enable) {
+    if (enable) localStorage.setItem(chatKey(context,id),'1');
+    else localStorage.removeItem(chatKey(context,id));
+    unlocked = '';
+    lockRevision++;
+    dialog.close();
+    openPerson(id);
+  }
+
+  const pinKey = context => 'asaas-custom-chat-pin:' + JSON.stringify([context.companyId,context.actorId]);
+  const pinAttemptKey = context => pinKey(context) + ':attempt';
+  async function pinDigest(pin,salt) {
+    const material = await crypto.subtle.importKey('raw',new TextEncoder().encode(pin),'PBKDF2',false,['deriveBits']);
+    const bytes = new Uint8Array(await crypto.subtle.deriveBits(
+      {name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array(salt),iterations:600000},material,256));
+    return Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
+  }
+
+  async function checkChatPin(context,pin) {
+    const stored = JSON.parse(localStorage.getItem(pinKey(context)) || 'null');
+    if (!stored) return verifyDevice(context,pin);
+    const attempts = JSON.parse(localStorage.getItem(pinAttemptKey(context)) || 'null');
+    const now = Date.now();
+    if (attempts?.until > now && attempts.count >= 5) throw new Error('Too many attempts. Try again in one minute.');
+    if (await pinDigest(pin,stored.salt) !== stored.digest) {
+      localStorage.setItem(pinAttemptKey(context),JSON.stringify({
+        count:attempts?.until > now ? attempts.count + 1 : 1,until:now+60000
+      }));
+      throw new Error('Chat PIN is incorrect.');
+    }
+    localStorage.removeItem(pinAttemptKey(context));
+  }
+
+  function changePin(context) {
+    const field = label => {
+      const input = document.createElement('input');
+      input.type = 'password';
+      input.inputMode = 'numeric';
+      input.autocomplete = 'off';
+      input.placeholder = label;
+      input.setAttribute('aria-label',label);
+      return input;
+    };
+    const current = field('CRM device PIN');
+    const next = field('New chat PIN');
+    const confirm = field('Confirm chat PIN');
+    const error = document.createElement('p');
+    error.setAttribute('role','status');
+    const save = button('Save chat PIN',async () => {
+      if (!/^[0-9]{6,12}$/.test(next.value) || next.value !== confirm.value) {
+        error.textContent = 'Enter the same 6–12 digit chat PIN twice.';
+        return;
+      }
+      if (!current.value) {error.textContent = 'Enter your CRM device PIN.';return;}
+      save.disabled = true;
+      try {
+        await verifyDevice(context,current.value);
+        const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)));
+        const digest = await pinDigest(next.value,salt);
+        if (matchContext()?.scope !== context.scope || !dialog.open) return;
+        localStorage.setItem(pinKey(context),JSON.stringify({salt,digest}));
+        localStorage.removeItem(pinAttemptKey(context));
+        unlocked = '';
+        dialog.close();
+        if (peer) openPerson(peer);
+        status.textContent = 'Chat PIN saved on this device.';
+      } catch (failure) {error.textContent = failure.message;}
+      finally {save.disabled = false;}
+    });
+    prompt('Change chat PIN',[current,next,confirm,error,save]);
+  }
+
+  function verifyChat(context,id,remove=false) {
+    const field = document.createElement('input');
+    field.type = 'password';
+    const label = localStorage.getItem(pinKey(context)) ? 'Chat PIN' : 'CRM device PIN';
+    field.placeholder = label;
+    field.setAttribute('aria-label',label);
+    field.inputMode = 'numeric';
+    field.autocomplete = 'off';
+    const errorLabel = document.createElement('p');
+    errorLabel.setAttribute('role','status');
+    let verifying = false;
+    const perform = async pin => {
+      if (verifying) return;
+      if (pin !== undefined && !pin) {errorLabel.textContent = 'Enter your CRM device PIN.';return;}
+      verifying = true;
+      try {
+        if (pin === undefined) await verifyDevice(context);
+        else await checkChatPin(context,pin);
+        if (!dialog.open || matchContext()?.scope !== context.scope || peer !== id) return;
+        if (remove) {changeChatLock(context,id,false);return;}
+        unlocked = id;
+        lockRevision++;
+        dialog.close();
+        openPerson(id);
+      } catch (error) {errorLabel.textContent = error.message;}
+      finally {verifying = false;}
+    };
+    const controls = [field,button('Unlock with PIN',() => perform(field.value)),errorLabel];
+    if (context.biometric) controls.push(button('Use device verification',() => perform(undefined)));
+    field.onkeydown = event => {if(event.key === 'Enter') void perform(field.value);};
+    prompt(remove ? 'Remove this device’s chat lock' : 'Unlock chat',controls);
+    field.focus();
+  }
+
+
+  function artField(label,kind,context,target) {
+    const field = document.createElement('label');
+    field.textContent = label;
+    const file = document.createElement('input');
+    file.type = 'file';
+    file.accept = 'image/jpeg,image/png,image/webp';
+    field.append(file);
+    file.onchange = async () => {
+      try {
+        const item = file.files[0];
+        if (!item) return;
+        if (item.size > 75000) throw new Error('Choose a photo up to 75 KB.');
+        const artwork = await readFile(item);
+        if (matchContext()?.scope !== context.scope) return;
+        await request(context,'staffChatArtwork',{kind,peer:target,image:artwork.data});
+        if (matchContext()?.scope !== context.scope) return;
+        dialog.close();
+        void refresh();
+      } catch (error) {dialog.close();report(error);}
+    };
+    return field;
+  }
+
+  panel.querySelector('[data-chat-my-art]').onclick = () => {
+    const context = matchContext();
+    if (!context) return;
+    prompt('My chat profile',[artField('Profile photo','photo',context),artField('Cover photo','cover',context)]);
+  };
+  personName.onclick = () => {
+    if (!matchContext() || !peer) return;
+    const items = [];
+    for (const [key,alt] of [['cover','Cover photo'],['photo','Profile photo']]) {
+      if (!profile[key]) continue;
+      const image = document.createElement('img');
+      image.src = profile[key];
+      image.alt = alt;
+      image.style.maxWidth = key === 'cover' ? '100%' : '96px';
+      items.push(image);
+    }
+    items.push(button('Shared media',() => galleryButton.click()));
+    prompt(personName.textContent,items);
+  };
+
+  historyButton.onclick = async () => {
+    const context = matchContext();
+    if (!context?.owner) return;
+    try {
+      const records = await request(context,'staffChatHistory',{});
+      if (matchContext()?.scope !== context.scope) return;
+      const actions = records.map(thread => button(thread.name + ' · ' + thread.count,async () => {
+        try {
+          const rows = await request(context,'staffChatHistory',{thread:thread.id});
+          if (matchContext()?.scope !== context.scope) return;
+          prompt(thread.name,rows.map(row => {
+            const text = document.createElement('p');
+            text.textContent = row.sender + ' · ' + dayFormat.format(new Date(row.at)) +
+              (row.deleted ? ' · Deleted' : '') + ': ' + (row.body || row.attachment || 'Attachment');
+            if (row.attachment) text.append(button('Open attachment',async () => {
+              try {
+                const result = await request(context,'staffChatHistory',{thread:thread.id,messageId:row.id});
+                if (matchContext()?.scope !== context.scope) return;
+                const item = document.createElement(result.mime.startsWith('video/') ? 'video' : 'img');
+                item.src = result.data;
+                item.style.maxWidth = '100%';
+                if (item.tagName === 'VIDEO') item.controls = true;
+                else item.alt = row.attachment;
+                prompt(row.attachment,[item]);
+              } catch (error) {dialog.close();report(error);}
+            }));
+            return text;
+          }));
+        } catch (error) {dialog.close();report(error);}
+      }));
+      const notice = document.createElement('p');
+      notice.textContent = 'Owner view. Deleted messages are retained here.';
+      prompt('Staff Chat History',[notice,...actions]);
+    } catch (error) {report(error);}
+  };
+  input.addEventListener('input',() => {
+    if (!input.value.trim() || Date.now() - lastTypingAt < 2500) return;
+    lastTypingAt = Date.now();
+    sendPresence(true);
+  });
+
+  panel.querySelector('[data-chat-group]').onclick = () => {
+    const context = matchContext();
+    if (!context) return;
+    const name = document.createElement('input');
+    name.placeholder = 'Group name';
+    name.setAttribute('aria-label','Group name');
+    name.maxLength = 80;
+    name.required = true;
+    const choices = roster.filter(item => item.kind === 'person').map(item => {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = item.id;
+      label.append(box, item.name);
+      return label;
+    });
+    prompt('New staff group',[name,...choices,button('Create group', async () => {
+      const members = choices.map(row => row.firstChild).filter(box => box.checked).map(box => box.value);
+      name.setCustomValidity(!name.value.trim() ? 'Enter a group name.' : !members.length ? 'Select at least one staff member.' : '');
+      if (!name.reportValidity()) return;
+      try {
+        const group = await request(context,'staffChatGroup',{name:name.value,members});
+        if (matchContext()?.scope !== context.scope) return;
+        dialog.close();
+        openPerson(group.id);
+      } catch (error) {dialog.close();report(error);}
+    })]);
+  };
+
+  function applyConversationSettings() {
+    const settings = roster.find(item => item.id === peer)?.settings;
+    panel.dataset.theme = settings?.theme || 'Default';
+    panel.dataset.chatDepth = settings?.depth || 'flat';
+  }
+  settingsButton.onclick = () => {
+    const context = matchContext();
+    const target = peer;
+    if (!context || !target) return;
+    const current = roster.find(item => item.id === target)?.settings || {};
+    const theme = document.createElement('select');
+    theme.setAttribute('aria-label','Chat theme');
+    for (const name of ['Default','Midnight','Emerald','Sunset']) theme.add(new Option(name,name));
+    theme.value = current.theme || 'Default';
+    const checkbox = (text, value) => {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = !!value;
+      label.append(box,text);
+      return label;
+    };
+    const pin = document.createElement('select');
+    pin.setAttribute('aria-label','Pin position');
+    for (const [value,label] of [['none','Unpinned'],['top','Pin to top'],['bottom','Pin to bottom']]) pin.add(new Option(label,value));
+    pin.value = current.pinPosition || (current.pin ? 'top' : 'none');
+    const depth = document.createElement('select');
+    depth.setAttribute('aria-label','Chat appearance');
+    depth.add(new Option('Flat','flat'),new Option('3D','depth'));
+    depth.value = current.depth || 'flat';
+    const themePreview = document.createElement('div');
+    themePreview.className = 'staff-chat-theme-preview';
+    themePreview.append('Chat appearance preview');
+    const previewTheme = () => {
+      themePreview.dataset.theme = theme.value;
+      themePreview.dataset.chatDepth = depth.value;
+    };
+    theme.onchange = depth.onchange = previewTheme;
+    previewTheme();
+    const favourite = checkbox('Favourite',current.favourite);
+    const lock = lockEnabled(context,target)
+      ? button('Remove lock on this device',() => verifyChat(context,target,true))
+      : button('Lock on this device',() => {
+          try {changeChatLock(context,target,true);}
+          catch (error) {dialog.close();report(error);}
+        });
+    prompt('Chat settings',[theme,depth,themePreview,pin,favourite,lock,button('Change chat PIN',() => changePin(context)),artField('Chat wallpaper','wallpaper',context,target),button('Save changes',async () => {
+      try {
+        await request(context,'staffChatPreferences',{peer:target,theme:theme.value,depth:depth.value,pinPosition:pin.value,favourite:favourite.firstChild.checked});
+        if (matchContext()?.scope !== context.scope) return;
+        dialog.close();
+        void refresh();
+      } catch (error) {dialog.close();report(error);}
+    })]);
+  };
+  galleryButton.onclick = () => {
+    const context = matchContext();
+    const target = peer;
+    if (!context || !target) return;
+    const files = visibleMessages.filter(message => message.attachment).slice().reverse();
+    const filters = document.createElement('div');
+    filters.className = 'staff-gallery-filters';
+    const grid = document.createElement('div');
+    const thumbs = new Map();
+    let filterRevision = 0;
+    const filterButtons = [];
+    const renderGallery = filter => {
+      const revision = ++filterRevision;
+      grid.replaceChildren();
+      const days = new Map();
+      const entries = [];
+      for (const message of files) {
+        const video = message.attachment.mime.startsWith('video/');
+        if (filter === 'photos' && video || filter === 'videos' && !video) continue;
+        const day = dayFormat.format(new Date(message.at));
+        if (!days.has(day)) {
+          const title = document.createElement('h3');
+          title.textContent = day;
+          const items = document.createElement('div');
+          items.className = 'staff-gallery-grid';
+          grid.append(title,items);
+          days.set(day,items);
+        }
+        const tile = button(message.attachment.name,() => openMedia(context,target,message));
+        tile.className = 'staff-gallery-tile';
+        if (video) tile.prepend('▶ ');
+        else entries.push({message,tile});
+        days.get(day).append(tile);
+      }
+      if (!days.size) grid.textContent = 'No shared media for this filter.';
+      void (async () => {
+        for (const {message,tile} of entries.slice(0,24)) {
+          if (revision !== filterRevision || !dialog.open || !tile.isConnected || target !== peer) return;
+          try {
+            if (!thumbs.has(message.id)) {
+              const data = await request(context,'staffChatMedia',{peer:target,messageId:message.id});
+              thumbs.set(message.id,data.data);
+            }
+            if (revision !== filterRevision || matchContext()?.scope !== context.scope || !tile.isConnected) return;
+            const image = document.createElement('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.src = thumbs.get(message.id);
+            tile.prepend(image);
+          } catch { /* The tile stays usable if an image preview cannot be fetched. */ }
+        }
+      })();
+      for (const control of filterButtons) control.setAttribute('aria-pressed',String(control.dataset.filter === filter));
+    };
+    for (const [key,label] of [['all','All'],['photos','Photos'],['videos','Videos']]) {
+      const control = button(label,() => renderGallery(key));
+      control.dataset.filter = key;
+      filterButtons.push(control);
+      filters.append(control);
+    }
+    prompt('Shared media',[filters,grid]);
+    renderGallery('all');
+  };
+
+  async function openMedia(context,target,message) {
+    try {
+      const result = await request(context,'staffChatMedia',{peer:target,messageId:message.id});
+      if (matchContext()?.scope !== context.scope || target !== peer) return;
+      const media = document.createElement(message.attachment.mime.startsWith('video/') ? 'video' : 'img');
+      media.src = result.data;
+      media.style.maxWidth = '100%';
+      if (media.tagName === 'VIDEO') media.controls = true;
+      else media.alt = message.attachment.name;
+      prompt(message.attachment.name,[media]);
+    } catch (error) {
+      if (matchContext()?.scope === context.scope) {
+        if (dialog.open) dialog.close();
+        report(error);
+      }
+    }
+  }
+
+  panel.querySelector('[data-chat-all]').onclick = () => {
+    for (const message of visibleMessages) selectedIds.add(message.id);
+    updateSelection();
+  };
+  panel.querySelector('[data-chat-cancel]').onclick = () => {selectedIds.clear();updateSelection();};
+  panel.querySelector('[data-chat-delete]').onclick = () => {
+    const context = matchContext();
+    const target = peer;
+    const ids = [...selectedIds];
+    if (!context || !target || !ids.length) return;
+    const remove = mode => async () => {
+      try {
+        await request(context,'staffChatDelete',{peer:target,ids,mode});
+        if (matchContext()?.scope !== context.scope) return;
+        dialog.close();
+        selectedIds.clear();
+        updateSelection();
+        void refresh();
+      } catch (error) {dialog.close();report(error);}
+    };
+    const actions = [button('Delete for me',remove('me'))];
+    if (visibleMessages.filter(message => ids.includes(message.id)).every(message => message.from === context.actorId)) {
+      actions.push(button('Delete for everyone',remove('everyone')));
+    }
+    prompt('Delete selected messages',actions);
+  };
+  panel.querySelector('[data-chat-forward]').onclick = () => {
+    const context = matchContext();
+    const source = peer;
+    const selected = visibleMessages.filter(message => selectedIds.has(message.id));
+    if (!context || !selected.length) return;
+    prompt('Forward to',roster.map(item => button(item.name,async () => {
+      try {
+        const copies = [];
+        for (const message of selected) {
+          const attachment = message.attachment ? {
+            name:message.attachment.name,
+            data:(await request(context,'staffChatMedia',{peer:source,messageId:message.id})).data
+          } : undefined;
+          copies.push({peer:item.id,body:message.body,sticker:message.sticker,messageId:crypto.randomUUID(),attachment});
+        }
+        await updateOutbox(context,items => [...items,...copies]);
+        if (matchContext()?.scope !== context.scope) return;
+        dialog.close();
+        selectedIds.clear();
+        updateSelection();
+        void refresh();
+      } catch (error) {dialog.close();report(error);}
+    })));
+  };
+  panel.querySelector('[data-chat-emoji]').onclick = () => {
+    const context = matchContext();
+    if (!context) return;
+    prompt('Emoji',['😀','👍','❤️','😂','🎉','🤝','✅'].map(emoji => button(emoji,() => {
+      if (input.value.length + emoji.length <= input.maxLength) input.value += emoji;
+      dialog.close();
+      input.focus();
+    })));
+  };
+
+  panel.querySelector('[data-chat-sticker]').onclick = () => {
+    const context = matchContext();
+    const target = peer;
+    if (!context || !target) return;
+    prompt('Stickers',['🎉','👋','👏','✨','💜','🤝'].map(sticker => button(sticker,async () => {
+      try {
+        const item = {peer:target,sticker,messageId:crypto.randomUUID()};
+        await updateOutbox(context,items => [...items,item]);
+        if (matchContext()?.scope !== context.scope) return;
+        dialog.close();
+        void refresh();
+      } catch (error) {dialog.close();report(error);}
+    })));
+  };
 
   function close() {
     panel.hidden = true;
+    unlocked = '';
+    lockRevision++;
+    resetPages();
     peer = '';
+    calls.reset();
+    if (dialog.open) dialog.close();
+    selectedIds.clear();
+    visibleMessages = [];
+    updateSelection();
+    settingsButton.hidden = true;
+    galleryButton.hidden = true;
+    lockPanel.hidden = true;
+    personName.disabled = false;
     personName.textContent = 'Select a staff member';
+    profile = {};
+    presenceLabel.textContent = '';
+    messages.style.backgroundImage = '';
     form.hidden = true;
     pending.replaceChildren();
     retry.hidden = true;
     input.value = '';
+    fileInput.value = '';
     lastRead = 0;
+    lastDelivered = 0;
     messageSignature = '';
     messages.replaceChildren();
   }
@@ -54,6 +615,7 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
   function matchContext() {
     const current = getContext();
     const next = current?.scope || '';
+    historyButton.hidden = !current?.owner;
     if (next !== scope) {
       close();
       roster = [];
@@ -67,24 +629,64 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
   }
 
   function openPerson(id) {
-    if (!matchContext()) return;
+    const context = matchContext();
+    if (!context) return;
     panel.hidden = false;
     if (peer !== id) {
       peer = id;
+      resetPages();
+      if (unlocked !== id) unlocked = '';
+      lockRevision++;
+      calls.reset();
+      selectedIds.clear();
+      visibleMessages = [];
+      profile = {};
+      presenceLabel.textContent = '';
+      messages.style.backgroundImage = '';
+      updateSelection();
       input.value = '';
+      fileInput.value = '';
       lastRead = 0;
+    lastDelivered = 0;
       messageSignature = '';
       messages.replaceChildren();
     }
     personName.textContent = roster.find(person => person.id === id)?.name || 'Staff member';
-    form.hidden = false;
-    input.focus();
+    const locked = lockEnabled(context,id) && unlocked !== id;
+    form.hidden = locked;
+    settingsButton.hidden = locked;
+    galleryButton.hidden = locked;
+    personName.disabled = locked;
+    lockPanel.hidden = !locked;
+    if (locked) {
+      resetPages();
+      calls.reset();
+      profile = {};
+      visibleMessages = [];
+      selectedIds.clear();
+      updateSelection();
+      messageSignature = '';
+      input.value = '';
+      fileInput.value = '';
+      messages.replaceChildren();
+      pending.replaceChildren();
+      presenceLabel.textContent = '';
+      messages.style.backgroundImage = '';
+      lockPanel.replaceChildren(button('Unlock chat',() => verifyChat(context,id)));
+    }
+    applyConversationSettings();
+    if (!locked) input.focus();
+    calls.paint();
     void refresh();
   }
 
   function refreshRoster(next, force = false) {
-    if (!force && JSON.stringify(next) === JSON.stringify(roster) && people.childElementCount) return;
-    roster = next;
+    const position = item => item.settings?.pinPosition === 'bottom' ? 2 :
+      item.settings?.pinPosition === 'top' || item.settings?.pin ? 0 : 1;
+    const sorted = [...next].sort((a,b) => position(a)-position(b) || Number(!!b.settings?.favourite)-Number(!!a.settings?.favourite));
+    if (!force && JSON.stringify(sorted) === JSON.stringify(roster) && people.childElementCount) return;
+    roster = sorted;
+    applyConversationSettings();
     const query = search.value.trim().toLowerCase();
     const filtered = roster.filter(person => person.name.toLowerCase().includes(query));
     for (const [container, entries] of [[people, filtered], [bubbles, roster.filter(person => person.unread).slice(0, 4)]]) {
@@ -95,13 +697,14 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
         initials.className = 'staff-chat-initials';
         initials.textContent = person.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
         const caption = document.createElement('span');
-        caption.textContent = person.name + (person.unread ? ' · ' + person.unread : '');
+        caption.textContent = (person.settings?.pin ? '📌 ' : person.settings?.favourite ? '★ ' : '') + person.name + (person.unread ? ' · ' + person.unread : '');
         button.append(initials, caption);
         button.setAttribute('aria-pressed', String(peer === person.id));
         button.onclick = () => {openPerson(person.id);refreshRoster(roster,true);};
         return button;
       }));
     }
+    bubbleDrag.restore();
     if (!filtered.length) people.textContent = roster.length ? 'No staff match your search.' : 'No active staff accounts yet.';
   }
 
@@ -132,7 +735,7 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
         } catch (error) {
           if (!same()) return;
           sendError ||= error.message;
-          if (!/Staff member is unavailable|storage limit/.test(error.message)) break;
+          if (!/Conversation is unavailable|storage limit/.test(error.message)) break;
         }
       }
       if (!same()) return;
@@ -143,21 +746,70 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
       status.textContent = sendError ? 'Message still pending. ' + sendError : sentCount ? 'Message sent.' : '';
       retry.hidden = !sendError;
       const selected = peer;
-      if (panel.hidden || !selected) return;
-      const result = await request(context, 'staffChatOpen', {peer: selected});
-      if (!same() || selected !== peer || panel.hidden) return;
-      const signature = JSON.stringify(result);
+      if (panel.hidden || !selected || (lockEnabled(context,selected) && unlocked !== selected)) return;
+      const revision = lockRevision;
+      const before = historyBefore;
+      const result = await request(context, 'staffChatOpen', {peer:selected,...(before ? {before} : {})});
+      if (!same() || selected !== peer || panel.hidden || revision !== lockRevision || before !== historyBefore) return;
+      olderBefore = result.olderBefore;
+      older.hidden = !olderBefore;
+      latestButton.hidden = !before;
+      visibleMessages = result.messages;
+      profile = result.profile || {};
+      messages.style.backgroundImage = result.wallpaper ? 'url("' + result.wallpaper + '")' : '';
+      const availability = result.presence || [];
+      const typing = availability.filter(item => item.typing).map(item => roster.find(person => person.id === item.id)?.name || 'Staff');
+      const lastSeen = Math.max(0,...availability.map(item => item.lastSeen));
+      presenceLabel.textContent = typing.length ? typing.join(', ') + ' typing…' :
+        availability.some(item => item.online) ? 'Online' : lastSeen ? 'Last active ' + new Date(lastSeen).toLocaleString() : '';
+      if (Date.now() - lastPresenceAt > 9000 && Date.now() - lastTypingAt > 8000) {
+        lastPresenceAt = Date.now();
+        sendPresence(false);
+      }
+      const signature = JSON.stringify([result.messages,result.seen,result.delivered]);
       if (signature !== messageSignature) {
+        const previousScroll = messages.scrollTop;
+        const stickToBottom = !messageSignature || messages.scrollHeight - previousScroll - messages.clientHeight < 24;
+        const openPickers = new Set([...messages.querySelectorAll('details[open]')].map(node =>
+          node.closest('[data-message-id]')?.dataset.messageId));
         messageSignature = signature;
         let previousDay = '';
         messages.replaceChildren(...result.messages.flatMap(message => {
           const row = document.createElement('div');
           row.className = message.from === context.actorId ? 'mine' : 'theirs';
-          row.textContent = message.body;
+          row.dataset.messageId = message.id;
+          row.tabIndex = 0;
+          row.textContent = (message.sender === 'You' ? '' : message.sender + ': ') + message.body;
+          if (message.sticker) {
+            const sticker = document.createElement('span');
+            sticker.className = 'staff-chat-sticker';
+            sticker.textContent = message.sticker;
+            row.append(sticker);
+          }
+          let press;
+          let point;
+          const stopPress = () => {clearTimeout(press);};
+          row.addEventListener('pointerdown',event => {
+            if (event.pointerType !== 'touch' || event.target.closest('button,summary')) return;
+            point = {x:event.clientX,y:event.clientY};
+            press = setTimeout(() => selectMessage(message.id),450);
+          });
+          row.addEventListener('pointermove',event => {
+            if (point && Math.hypot(point.x-event.clientX,point.y-event.clientY)>10) stopPress();
+          });
+          for (const type of ['pointerup','pointercancel','pointerleave']) row.addEventListener(type,stopPress);
+          row.addEventListener('contextmenu',event => {event.preventDefault();stopPress();selectMessage(message.id);});
+          row.addEventListener('keydown',event => {
+            if (event.target === row && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault();selectMessage(message.id);
+            }
+          });
+          if (message.attachment) row.append(button(message.attachment.name,
+            () => openMedia(context,selected,message)));
           const time = document.createElement('small');
           const sentAt = new Date(message.at);
           time.textContent = sentAt.toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) +
-            (message.from === context.actorId ? (result.seen >= message.number ? ' · ✓✓ Seen' : ' · ✓ Sent') : '');
+            (message.from === context.actorId ? (result.seen >= message.number ? ' · ✓✓ Seen' : result.delivered >= message.number ? ' · ✓✓ Delivered' : ' · ✓ Sent') : '');
           const reactions = document.createElement('span');
           reactions.className = 'staff-chat-reactions';
           for (const emoji of ['👍','❤️','😂','🎉','😮']) {
@@ -179,6 +831,7 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
             reactions.append(control);
           }
           const picker = document.createElement('details');
+          picker.open = openPickers.has(message.id);
           const label = document.createElement('summary');
           label.textContent = 'React';
           picker.append(label,reactions);
@@ -191,12 +844,16 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
           divider.textContent = day;
           return [divider,row];
         }));
-        messages.scrollTop = messages.scrollHeight;
+        updateSelection();
+        messages.scrollTop = before ? 0 : !selectedIds.size && stickToBottom ? messages.scrollHeight : previousScroll;
       }
-      const latest = result.messages.at(-1)?.number || 0;
-      if (!document.hidden && latest > lastRead) {
-        await request(context, 'staffChatRead', {peer: selected, number: latest});
-        if (same() && selected === peer) lastRead = latest;
+      const latest = result.readThrough || 0;
+      if (!before && !document.hidden && latest > lastRead) {
+        await request(context,'staffChatRead',{peer:selected,number:latest});
+        if (same() && selected === peer) lastDelivered = lastRead = latest;
+      } else if (!before && latest > lastDelivered) {
+        await request(context,'staffChatDelivered',{peer:selected,number:latest});
+        if (same() && selected === peer) lastDelivered = latest;
       }
     } catch (error) {
       if (same()) {
@@ -214,15 +871,19 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
     event.preventDefault();
     const context = matchContext();
     const body = input.value.trim();
-    if (!context || !peer || !body) return;
+    const file = fileInput.files[0];
+    if (!context || !peer || (lockEnabled(context,peer) && unlocked !== peer) || (!body && !file)) return;
     const selected = peer;
-    const submit = form.querySelector('button');
+    const submit = form.querySelector('button:not([type])');
     submit.disabled = true;
     try {
-      const item = {peer: selected, body, messageId: crypto.randomUUID()};
+      if (file && file.size > 500000) throw new Error('Attachment limit is 500 KB.');
+      const attachment = file ? await readFile(file) : undefined;
+      const item = {peer:selected,body,messageId:crypto.randomUUID(),attachment};
       await updateOutbox(context, items => [...items, item]);
       if (matchContext()?.scope !== context.scope) return;
       if (selected === peer && input.value.trim() === body) input.value = '';
+      if (selected === peer && fileInput.files[0] === file) fileInput.value = '';
       renderPending(matchContext().outbox);
       status.textContent = navigator.onLine ? 'Queued for sending.' : 'Saved on this device. Waiting for internet.';
       void refresh();
@@ -230,6 +891,14 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
       if (matchContext()?.scope === context.scope) status.textContent = error.message;
     } finally {submit.disabled = false;}
   };
+  const calls = attachStaffCalls(panel.querySelector('.staff-chat-conversation'), {
+    getScope: () => {
+      const context = getContext();
+      return context && !panel.hidden && peer && (!lockEnabled(context,peer) || unlocked === peer) ? {context,peer} : null;
+    },
+    request: (scope,step,payload) => request(scope.context,'staffChatCall',{...payload,peer:scope.peer,step}),
+    report
+  });
   window.addEventListener('online', () => void refresh());
   window.addEventListener('offline', () => void refresh());
   document.addEventListener('visibilitychange', () => {if (!document.hidden) void refresh();});
@@ -242,9 +911,10 @@ export function attachStaffChat({getContext, request, updateOutbox}) {
       panel.hidden = false;
       void refresh();
     },
-    detachPage() {
+    detachPage(staying = false) {
       if (!panel.classList.contains('full-chat-page')) return;
       panel.classList.remove('full-chat-page');
+      if (!staying) close();
       panel.hidden = true;
       document.body.append(panel);
     },
