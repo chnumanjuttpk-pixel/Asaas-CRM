@@ -677,7 +677,8 @@ function dashboard() {
   const {date,time,greeting} = dashboardClock();
   return '<div class="overview layout-'+layout+'"><section class="dashboard-intro"><div class="overview-heading"><div class="date-label">'+svg('calendar')+
     '<span data-dashboard-date>'+html(date)+'</span><time data-dashboard-clock>'+html(time)+'</time>'+
-    '</div><h1 data-dashboard-greeting>'+html(greeting)+'</h1><p>'+html(workspace.name)+'</p></div>'+
+    '</div><h1 data-dashboard-greeting>'+html(greeting)+'</h1><p>'+html(workspace.name)+'</p>'+
+    '<div class="intro-actions">'+button('Edit name','editDisplayName')+'</div></div>'+
     (todayCount!==null?'<div class="overview-balance"><span>Today’s follow-ups</span><strong>'+todayCount+'</strong>'+
       button('Open today’s list','followupFilter:Today')+'</div>':
       available('payments')?'<div class="overview-balance"><span>Collections</span><strong>'+html(amount(stats.collections))+'</strong></div>':'')+
@@ -1501,8 +1502,8 @@ function roleAccessPreview(role,disabled=false) {
     ).join('')+'</div>';
 }
 
-function roleAccessField(role,disabled=false) {
-  return '<details class="wide role-access" open><summary>What this role can open</summary>'+
+function roleAccessField(role,disabled=false,expanded=true) {
+  return '<details class="wide role-access"'+(expanded?' open':'')+'><summary>What this role can open</summary>'+
     '<div class="role-access-preview">'+roleAccessPreview(role,disabled)+'</div></details>';
 }
 
@@ -1551,20 +1552,26 @@ async function staffLogin(id) {
   const email=record?.values.email?.trim().toLowerCase();
   if(!email) throw new Error('Save a staff email first.');
   const companyId=workspace.companyId;
-  const users=await api('members',{companyId});
-  if(workspace?.companyId!==companyId) return;
+  const loading = showDialog('Staff login','<p id="staff-access-loading" role="status">Checking staff access…</p>');
+  if (!loading) return;
+  const marker = one('#staff-access-loading',modal);
+  let users;
+  try {users=await api('members',{companyId});}
+  catch (error) {
+    if (modal.open && marker?.isConnected) marker.textContent=errorText(error);
+    return;
+  }
+  if(workspace?.companyId!==companyId || !modal.open || !marker?.isConnected) return;
   const existing=users.find(user=>user.email===email);
   if(existing) return showDialog('Staff login', '<p>'+html(email)+'</p><p>'+
     html(existing.disabled?'Access disabled. Manage it in Workspace users.':'Workspace access is active as '+existing.role+'.')+
-    '</p>'+roleAccessField(existing.role,existing.disabled)+
+    '</p>'+roleAccessField(existing.role,existing.disabled,false)+
     (!existing.disabled && !['Owner','Client','Dealer'].includes(existing.role) && (existing.role!=='Admin'||actor.role==='Owner') ?
       button('Set 6-digit staff code','issueStaffCode:'+encodeURIComponent(email),true) : '')+button('Workspace users','membersList'));
   formPanel('Set up staff login','Enable the staff account and choose the six-digit code you will give the staff member.',
     '<p class="wide">'+html(email)+'</p>'+select('role','Staff role',['Sales Agent','Manager','Accountant','Viewer'],'Sales Agent')+
     staffPinField()+roleAccessField('Sales Agent'),async ({role,code})=>{
       validateStaffPin(code);
-      const current=await api('members',{companyId});
-      if(current.some(user=>user.email===email)) throw new Error('Access already exists. Open Workspace users to manage it.');
       await api('changeMember',{email,role,companyId,createOnly:true});
       try {return await issueStaffCode(email,code);}
       catch (error) {return {issueError:errorText(error)};}
@@ -2548,7 +2555,7 @@ setInterval(()=>{
     lockQueued=false;
     scheduleLock();return;
   }
-  if (!resumeRequested && (++syncTick%(route==='staffChat'?12:4)===0 || saved.queue.length)) void sync();
+  if (!resumeRequested && (saved.queue.length || (!document.hidden && ++syncTick%(route==='staffChat'||modal.open?12:8)===0))) void sync();
 },1000);
 if ('serviceWorker' in navigator) {
   const hadController=Boolean(navigator.serviceWorker.controller);
